@@ -33,10 +33,11 @@ object ForgeCommandRouter {
         var text = rawText.trim()
         if (text.isEmpty()) return CommandResult.None
         // Strip natural wake/polite lead-ins so phrasing stays super flexible
-        text = text.replaceFirst(
-            Regex("""(?i)^(?:hey\s+|ok\s+|yo\s+)?(?:forge[,\s]+)?(?:please\s+|can you\s+|could you\s+|would you\s+)?"""),
-            "
+                text = text.replaceFirst(
+            Regex("(?i)^(?:hey\\s+|ok\\s+|yo\\s+)?(?:forge[,\\s]+)?(?:please\\s+|can you\\s+|could you\\s+|would you\\s+)?"),
+            ""
         ).trim()
+
         if (text.isEmpty()) return CommandResult.None
         val lower = text.lowercase(Locale.getDefault()).trimEnd('.', '!', '?')
 
