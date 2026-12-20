@@ -1,0 +1,230 @@
+#include "llama_bridge.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#if defined(FORGE_HAS_LLAMA_CPP) && FORGE_HAS_LLAMA_CPP
+#include "llama.h"
+#endif
+
+static void write_err(char* buf, int len, const char* msg) {
+    if (!buf || len <= 0) return;
+    std::snprintf(buf, static_cast<size_t>(len), "%s", msg ? msg : "Unknown error");
+}
+
+#if defined(FORGE_HAS_LLAMA_CPP) && FORGE_HAS_LLAMA_CPP
+
+struct ForgeLlamaHandle {
+    llama_model* model = nullptr;
+    llama_context* ctx = nullptr;
+    int n_ctx = 2048;
+    int n_threads = 4;
+};
+
+extern "C" int forge_llama_is_available(void) {
+    return 1;
+}
+
+extern "C" void forge_llama_backend_init(void) {
+    llama_backend_init();
+}
+
+extern "C" void* forge_llama_load_model(
+    const char* path,
+    int n_ctx,
+    int n_threads,
+    int use_mmap,
+    int use_mlock,
+    int n_gpu_layers,
+    char* err_buf,
+    int err_buf_len
+) {
+    if (!path || std::strlen(path) == 0) {
+        write_err(err_buf, err_buf_len, "Model path is empty");
+        return nullptr;
+    }
+
+    llama_model_params mparams = llama_model_default_params();
+    mparams.use_mmap = (use_mmap != 0);
+    mparams.use_mlock = (use_mlock != 0);
+    mparams.n_gpu_layers = n_gpu_layers;
+
+    llama_model* model = llama_load_model_from_file(path, mparams);
+    if (!model) {
+        write_err(err_buf, err_buf_len, "llama.cpp failed to load GGUF model (corrupt or unsupported arch)");
+        return nullptr;
+    }
+
+    llama_context_params cparams = llama_context_default_params();
+    cparams.n_ctx = static_cast<uint32_t>(n_ctx > 0 ? n_ctx : 1024);
+    cparams.n_threads = n_threads > 0 ? n_threads : 4;
+    cparams.n_threads_batch = cparams.n_threads;
+
+    llama_context* ctx = llama_new_context_with_model(model, cparams);
+    if (!ctx) {
+        llama_free_model(model);
+        write_err(err_buf, err_buf_len, "Failed to allocate llama.cpp context (insufficient RAM?)");
+        return nullptr;
+    }
+
+    auto* handle = new ForgeLlamaHandle();
+    handle->model = model;
+    handle->ctx = ctx;
+    handle->n_ctx = static_cast<int>(cparams.n_ctx);
+    handle->n_threads = cparams.n_threads;
+    return handle;
+}
+
+extern "C" void forge_llama_free_model(void* raw) {
+    if (!raw) return;
+    auto* handle = static_cast<ForgeLlamaHandle*>(raw);
+    if (handle->ctx) {
+        llama_free(handle->ctx);
+        handle->ctx = nullptr;
+    }
+    if (handle->model) {
+        llama_free_model(handle->model);
+        handle->model = nullptr;
+    }
+    delete handle;
+}
+
+extern "C" int forge_llama_generate(
+    void* raw,
+    const char* prompt,
+    int max_tokens,
+    float temperature,
+    float top_p,
+    float repeat_penalty,
+    forge_token_cb callback,
+    void* user_data,
+    int* out_tokens,
+    int64_t* out_ttft_ms,
+    char* err_buf,
+    int err_buf_len
+) {
+    if (!raw || !prompt) {
+        write_err(err_buf, err_buf_len, "Invalid handle or prompt");
+        return -1;
+    }
+
+    auto* handle = static_cast<ForgeLlamaHandle*>(raw);
+    const llama_vocab* vocab = llama_model_get_vocab(handle->model);
+    if (!vocab) {
+        write_err(err_buf, err_buf_len, "Model vocabulary unavailable");
+        return -1;
+    }
+
+    llama_kv_cache_clear(handle->ctx);
+
+    const int prompt_len = static_cast<int>(std::strlen(prompt));
+    std::vector<llama_token> tokens(static_cast<size_t>(prompt_len) + 8);
+    int n_prompt = llama_tokenize(vocab, prompt, prompt_len, tokens.data(), static_cast<int>(tokens.size()), true, true);
+    if (n_prompt < 0) {
+        tokens.resize(static_cast<size_t>(-n_prompt));
+        n_prompt = llama_tokenize(vocab, prompt, prompt_len, tokens.data(), static_cast<int>(tokens.size()), true, true);
+    }
+    if (n_prompt <= 0) {
+        write_err(err_buf, err_buf_len, "Failed to tokenize prompt");
+        return -1;
+    }
+    tokens.resize(static_cast<size_t>(n_prompt));
+
+    if (n_prompt >= handle->n_ctx) {
+        write_err(err_buf, err_buf_len, "Prompt exceeds configured context length");
+        return -1;
+    }
+
+    const auto t_start = std::chrono::steady_clock::now();
+    bool first_token = true;
+    int generated = 0;
+
+    llama_batch batch = llama_batch_get_one(tokens.data(), n_prompt);
+    if (llama_decode(handle->ctx, batch) != 0) {
+        write_err(err_buf, err_buf_len, "Prompt decode failed");
+        return -1;
+    }
+
+    llama_sampler* smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(64, repeat_penalty, 0.0f, 0.0f));
+    llama_sampler_chain_add(smpl, llama_sampler_init_top_p(top_p, 1));
+    llama_sampler_chain_add(smpl, llama_sampler_init_temp(temperature));
+    llama_sampler_chain_add(smpl, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+
+    int result_code = 0;
+    char piece_buf[256];
+
+    for (int i = 0; i < max_tokens && (n_prompt + i) < handle->n_ctx; ++i) {
+        llama_token next_tok = llama_sampler_sample(smpl, handle->ctx, -1);
+        llama_sampler_accept(smpl, next_tok);
+
+        if (llama_vocab_is_eog(vocab, next_tok)) {
+            break;
+        }
+
+        int n_piece = llama_token_to_piece(vocab, next_tok, piece_buf, sizeof(piece_buf) - 1, 0, true);
+        if (n_piece > 0) {
+            piece_buf[n_piece] = '\0';
+            if (first_token) {
+                const auto t_first = std::chrono::steady_clock::now();
+                if (out_ttft_ms) {
+                    *out_ttft_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_first - t_start).count();
+                }
+                first_token = false;
+            }
+            if (callback && callback(piece_buf, user_data) != 0) {
+                result_code = 1; // Cancelled
+                break;
+            }
+        }
+
+        ++generated;
+        batch = llama_batch_get_one(&next_tok, 1);
+        if (llama_decode(handle->ctx, batch) != 0) {
+            write_err(err_buf, err_buf_len, "Token decode failed");
+            result_code = -1;
+            break;
+        }
+    }
+
+    llama_sampler_free(smpl);
+    if (out_tokens) *out_tokens = generated;
+    if (first_token && out_ttft_ms) *out_ttft_ms = 0;
+    return result_code;
+}
+
+#else
+
+extern "C" int forge_llama_is_available(void) {
+    return 0;
+}
+
+extern "C" void forge_llama_backend_init(void) {
+    // Backend not linked; explicit reporting handled below.
+}
+
+extern "C" void* forge_llama_load_model(
+    const char*, int, int, int, int, int,
+    char* err_buf, int err_buf_len
+) {
+    write_err(err_buf, err_buf_len, "llama.cpp is not linked. Clone llama.cpp into third_party/llama.cpp and rebuild.");
+    return nullptr;
+}
+
+extern "C" void forge_llama_free_model(void*) {}
+
+extern "C" int forge_llama_generate(
+    void*, const char*, int, float, float, float,
+    forge_token_cb, void*, int* out_tokens, int64_t* out_ttft_ms,
+    char* err_buf, int err_buf_len
+) {
+    if (out_tokens) *out_tokens = 0;
+    if (out_ttft_ms) *out_ttft_ms = 0;
+    write_err(err_buf, err_buf_len, "llama.cpp inference backend is not linked in this build.");
+    return -1;
+}
+
+#endif

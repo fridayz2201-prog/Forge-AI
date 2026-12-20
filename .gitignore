@@ -1,0 +1,24 @@
+# Build outputs
+.gradle/
+build/
+app/build/
+rust_core/target/
+app/src/main/jniLibs/arm64-v8a/libforge_core.so
+
+# Local config & keys
+local.properties
+*.keystore
+*.jks
+
+# Third-party clone
+third_party/
+
+# Runtime data
+*.gguf
+*.safetensors
+*.onnx
+*.part
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

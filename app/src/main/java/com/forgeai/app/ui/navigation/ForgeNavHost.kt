@@ -1,0 +1,171 @@
+package com.forgeai.app.ui.navigation
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.forgeai.app.core.ForgeViewModel
+import com.forgeai.app.ui.components.BannerMessage
+import com.forgeai.app.ui.components.ConfirmActionDialog
+import com.forgeai.app.ui.screens.*
+
+sealed class ForgeRoute(val route: String, val label: String) {
+    data object Dashboard : ForgeRoute("dashboard", "Home")
+    data object Library : ForgeRoute("library", "Models")
+    data object ImportModel : ForgeRoute("import", "Import")
+    data object DownloadModel : ForgeRoute("download", "Download")
+    data object ModelDetails : ForgeRoute("details", "Details")
+    data object Chat : ForgeRoute("chat", "Chat")
+    data object Benchmark : ForgeRoute("benchmark", "Bench")
+    data object Storage : ForgeRoute("storage", "Storage")
+    data object Settings : ForgeRoute("settings", "Settings")
+}
+
+@Composable
+fun ForgeNavHost(viewModel: ForgeViewModel) {
+    val navController = rememberNavController()
+    val state by viewModel.uiState.collectAsState()
+    val backStack by navController.currentBackStackEntryAsState()
+    val currentRoute = backStack?.destination?.route
+
+    val bottomItems = listOf(
+        Triple(ForgeRoute.Dashboard, Icons.Filled.Home, "Home"),
+        Triple(ForgeRoute.Library, Icons.Filled.FolderCopy, "Models"),
+        Triple(ForgeRoute.Chat, Icons.Filled.Chat, "Chat"),
+        Triple(ForgeRoute.Benchmark, Icons.Filled.Speed, "Bench"),
+        Triple(ForgeRoute.Settings, Icons.Filled.Settings, "Settings")
+    )
+
+    // Global elevated-risk model load confirmation dialog
+    if (state.pendingConfirmModelId != null && state.pendingConfirmReason != null) {
+        ConfirmActionDialog(
+            title = "Elevated Memory Risk",
+            message = state.pendingConfirmReason + "\n\nProceed with loading anyway?",
+            confirmLabel = "Load Anyway",
+            onConfirm = { viewModel.loadModel(state.pendingConfirmModelId!!, confirmedRisk = true) },
+            onDismiss = { viewModel.dismissRiskDialog() }
+        )
+    }
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                bottomItems.forEach { (dest, icon, label) ->
+                    NavigationBarItem(
+                        selected = currentRoute == dest.route,
+                        onClick = {
+                            navController.navigate(dest.route) {
+                                popUpTo(ForgeRoute.Dashboard.route) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        icon = { Icon(icon, contentDescription = label) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+        }
+    ) { padding ->
+        Column(modifier = Modifier.padding(padding)) {
+            state.bannerMessage?.let { msg ->
+                BannerMessage(msg, state.bannerIsError, onDismiss = { viewModel.clearBanner() })
+            }
+
+            NavHost(
+                navController = navController,
+                startDestination = ForgeRoute.Dashboard.route
+            ) {
+                composable(ForgeRoute.Dashboard.route) {
+                    DashboardScreen(
+                        state = state,
+                        onRefresh = { viewModel.refreshDashboard() },
+                        onNavigate = { route -> navController.navigate(route) },
+                        onUnload = { viewModel.unloadModel() }
+                    )
+                }
+                composable(ForgeRoute.Library.route) {
+                    ModelLibraryScreen(
+                        state = state,
+                        onFilterChange = { q, f, s -> viewModel.updateLibraryFilters(q, f, s) },
+                        onSelectModel = { model ->
+                            viewModel.selectModel(model)
+                            navController.navigate(ForgeRoute.ModelDetails.route)
+                        },
+                        onImportClick = { navController.navigate(ForgeRoute.ImportModel.route) },
+                        onDownloadClick = { navController.navigate(ForgeRoute.DownloadModel.route) }
+                    )
+                }
+                composable(ForgeRoute.ImportModel.route) {
+                    ImportModelScreen(
+                        state = state,
+                        onImportUri = { uri -> viewModel.importFromUri(uri) },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+                composable(ForgeRoute.DownloadModel.route) {
+                    DownloadModelScreen(
+                        state = state,
+                        onStartDownload = { url, name, sha -> viewModel.startDownload(url, name, sha) },
+                        onPause = { viewModel.pauseDownload() },
+                        onCancel = { viewModel.cancelDownload() },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+                composable(ForgeRoute.ModelDetails.route) {
+                    ModelDetailsScreen(
+                        state = state,
+                        onLoad = { id -> viewModel.loadModel(id, confirmedRisk = false) },
+                        onUnload = { viewModel.unloadModel() },
+                        onRename = { id, newName -> viewModel.renameModel(id, newName) },
+                        onDelete = { id ->
+                            viewModel.deleteModel(id)
+                            navController.popBackStack()
+                        },
+                        onGoToChat = { navController.navigate(ForgeRoute.Chat.route) }
+                    )
+                }
+                composable(ForgeRoute.Chat.route) {
+                    ChatScreen(
+                        state = state,
+                        onSend = { viewModel.sendChatMessage(it) },
+                        onStop = { viewModel.stopGeneration() },
+                        onClearAll = { viewModel.clearAllConversations() },
+                        onExport = { viewModel.exportConversation(it) }
+                    )
+                }
+                composable(ForgeRoute.Benchmark.route) {
+                    BenchmarkScreen(
+                        state = state,
+                        onRunBenchmark = { viewModel.runBenchmark(it) }
+                    )
+                }
+                composable(ForgeRoute.Storage.route) {
+                    StorageManagerScreen(
+                        state = state,
+                        onCleanupTemp = { viewModel.cleanupTempFiles() },
+                        onDeleteModel = { viewModel.deleteModel(it) },
+                        onExportMetadata = { viewModel.exportMetadata(it) }
+                    )
+                }
+                composable(ForgeRoute.Settings.route) {
+                    SettingsScreen(
+                        state = state,
+                        onSave = { viewModel.saveSettings(it) },
+                        onClearHistory = { viewModel.clearAllConversations() },
+                        onOpenStorage = { navController.navigate(ForgeRoute.Storage.route) }
+                    )
+                }
+            }
+        }
+    }
+}
