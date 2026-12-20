@@ -283,13 +283,14 @@ impl ForgeCore {
     }
 
     /// Called on Android `onTrimMemory` or periodic idle check.
+    /// Only unload on TRIM_MEMORY_COMPLETE (80) — never on UI_HIDDEN (20),
+    /// BACKGROUND (40), or MIUI's eager RUNNING_CRITICAL (15) notices.
     pub fn handle_memory_pressure(&self, level: i32) {
-        // TRIM_MEMORY_RUNNING_LOW (10) / CRITICAL (15) / UI_HIDDEN (20) / BACKGROUND (40+)
-        if level >= 15 {
+        if level >= 80 {
             self.unload_model();
             let _ = self
                 .db
-                .log_activity("memory", &format!("Auto-unloaded model due to Android memory trim ({level})"));
+                .log_activity("memory", &format!("Auto-unloaded model due to critical OS memory trim ({level})"));
         }
     }
 

@@ -51,6 +51,17 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
             refreshConversationsSync()
             refreshBenchmarksSync()
             refreshSettingsSync()
+            // Auto-reload last used model if the app process was restarted
+            if (_uiState.value.dashboard.loadedModelId == null) {
+                val lastId = memPrefs.getString("last_model_id", null)
+                if (!lastId.isNullOrBlank() && _uiState.value.models.any { it.id == lastId }) {
+                    val raw = ForgeNative.nativeLoadModel(lastId, true)
+                    if (runCatching { JSONObject(raw).optBoolean("ok") }.getOrDefault(false)) {
+                        refreshModelsSync()
+                        refreshDashboardSync()
+                    }
+                }
+            }
         }
     }
 
@@ -338,6 +349,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
             val raw = ForgeNative.nativeLoadModel(modelId, confirmedRisk)
             val obj = JSONObject(raw)
             if (obj.optBoolean("ok")) {
+                memPrefs.edit().putString("last_model_id", modelId).apply()
                 _uiState.update { it.copy(pendingConfirmModelId = null, pendingConfirmReason = null) }
                 setBanner("Model loaded and ready for offline chat.")
                 refreshModelsSync()
@@ -365,6 +377,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
     fun unloadModel() {
         if (!ForgeNative.isLoaded) return
         viewModelScope.launch(Dispatchers.IO) {
+            memPrefs.edit().remove("last_model_id").apply()
             ForgeNative.nativeUnloadModel()
             setBanner("Model unloaded to free RAM.")
             refreshModelsSync()
@@ -543,6 +556,24 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                 ) ?: return@launch
                 convId = created.optString("id")
                 _uiState.update { it.copy(activeConversationId = convId) }
+            }
+
+            // Safety net: auto-reload last used model if it got unloaded before send
+            if (_uiState.value.dashboard.loadedModelId == null) {
+                val lastId = memPrefs.getString("last_model_id", null)
+                if (!lastId.isNullOrBlank()) {
+                    val reloadRaw = ForgeNative.nativeLoadModel(lastId, true)
+                    if (runCatching { JSONObject(reloadRaw).optBoolean("ok") }.getOrDefault(false)) {
+                        refreshModelsSync()
+                        refreshDashboardSync()
+                    } else {
+                        setBanner("Please load a model from Models first.", true)
+                        return@launch
+                    }
+                } else {
+                    setBanner("Please load a model from Models first.", true)
+                    return@launch
+                }
             }
 
             val genStartMs = System.currentTimeMillis()
