@@ -13,7 +13,7 @@ pub fn format_chat_prompt(system_prompt: &str, history: &[MessageRecord], user_m
     }
 
     // Keep only the most recent 12 turns to protect small context windows on mobile.
-    let start = history.len().saturating_sub(12);
+    let start = history.len().saturating_sub(4);
     for msg in &history[start..] {
         let role = match msg.role.as_str() {
             "user" => "user",
@@ -25,6 +25,6 @@ pub fn format_chat_prompt(system_prompt: &str, history: &[MessageRecord], user_m
 
     out.push_str("<|im_start|>user\n");
     out.push_str(user_message.trim());
-    out.push_str("\n<|im_end|>\n<|im_start|>assistant\n");
+    out.push_str("\n<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n");
     out
 }

@@ -1,5 +1,10 @@
 #include "llama_bridge.h"
 
+#include <algorithm>
+#if defined(__ANDROID__)
+#include <sched.h>
+#include <unistd.h>
+#endif
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -12,6 +17,25 @@
 #include "llama.h"
 #pragma GCC diagnostic pop
 #endif
+
+
+static void pin_to_big_cores_if_applicable(int n_threads) {
+#if defined(__ANDROID__)
+    if (n_threads <= 2) {
+        const long n_cpus = sysconf(_SC_NPROCESSORS_CONF);
+        if (n_cpus == 8) {
+            // Snapdragon 732G (Poco X3 NFC): cores 6 & 7 are the 2 fast Cortex-A76 cores
+            cpu_set_t cpuset;
+            CPU_ZERO(&cpuset);
+            CPU_SET(6, &cpuset);
+            CPU_SET(7, &cpuset);
+            sched_setaffinity(0, sizeof(cpuset), &cpuset);
+        }
+    }
+#else
+    (void)n_threads;
+#endif
+}
 
 static void write_err(char* buf, int len, const char* msg) {
     if (!buf || len <= 0) return;
@@ -55,7 +79,8 @@ struct ForgeLlamaHandle {
     llama_model* model = nullptr;
     llama_context* ctx = nullptr;
     int n_ctx = 1024;
-    int n_threads = 4;
+    int n_threads = 2;
+    std::vector<llama_token> last_tokens;
 };
 
 extern "C" int forge_llama_is_available(void) {
@@ -118,12 +143,25 @@ extern "C" void* forge_llama_load_model(
     handle->ctx = ctx;
     handle->n_ctx = static_cast<int>(cparams.n_ctx);
     handle->n_threads = cparams.n_threads;
+
+    // #18: 1-token warm-up so OS pages and CPU caches are hot before the first message
+    pin_to_big_cores_if_applicable(handle->n_threads);
+    const llama_vocab* vocab = llama_model_get_vocab(model);
+    if (vocab) {
+        llama_token warm_tok = llama_vocab_bos(vocab);
+        if (warm_tok < 0) warm_tok = 0;
+        llama_batch warm_batch = llama_batch_get_one(&warm_tok, 1);
+        llama_decode(ctx, warm_batch);
+        llama_memory_clear(llama_get_memory(ctx), true);
+    }
+
     return handle;
 }
 
 extern "C" void forge_llama_free_model(void* raw) {
     if (!raw) return;
     auto* handle = static_cast<ForgeLlamaHandle*>(raw);
+    pin_to_big_cores_if_applicable(handle->n_threads);
     if (handle->ctx) {
         llama_free(handle->ctx);
         handle->ctx = nullptr;
@@ -161,8 +199,6 @@ extern "C" int forge_llama_generate(
         return -1;
     }
 
-    llama_memory_clear(llama_get_memory(handle->ctx), true);
-
     const int prompt_len = static_cast<int>(std::strlen(prompt));
     std::vector<llama_token> tokens(static_cast<size_t>(prompt_len) + 8);
     int n_prompt = llama_tokenize(vocab, prompt, prompt_len, tokens.data(), static_cast<int>(tokens.size()), true, true);
@@ -185,11 +221,37 @@ extern "C" int forge_llama_generate(
     bool first_token = true;
     int generated = 0;
 
-    llama_batch batch = llama_batch_get_one(tokens.data(), n_prompt);
+    // KV-cache prefix reuse: skip re-evaluating shared chat history when supported.
+    // On hybrid models (e.g. Qwen3.5 GDN), seq_rm returns false so we safely fall back.
+    size_t common = 0;
+    const size_t max_common = std::min(handle->last_tokens.size(), tokens.size());
+    while (common < max_common && handle->last_tokens[common] == tokens[common]) {
+        ++common;
+    }
+    if (common > 0 && common == tokens.size()) {
+        --common; // Keep at least 1 token to produce logits
+    }
+
+    llama_memory_t mem = llama_get_memory(handle->ctx);
+    bool reused = false;
+    if (common > 0 && mem) {
+        if (llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(common), -1)) {
+            reused = true;
+        }
+    }
+    if (!reused) {
+        llama_memory_clear(mem, true);
+        common = 0;
+    }
+
+    const int n_eval = n_prompt - static_cast<int>(common);
+    llama_batch batch = llama_batch_get_one(tokens.data() + common, n_eval);
     if (llama_decode(handle->ctx, batch) != 0) {
+        handle->last_tokens.clear();
         write_err(err_buf, err_buf_len, "Prompt decode failed");
         return -1;
     }
+    handle->last_tokens = tokens;
 
     llama_sampler* smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
     llama_sampler_chain_add(
@@ -238,6 +300,7 @@ extern "C" int forge_llama_generate(
         }
 
         ++generated;
+        handle->last_tokens.push_back(next_tok);
         batch = llama_batch_get_one(&next_tok, 1);
         if (llama_decode(handle->ctx, batch) != 0) {
             write_err(err_buf, err_buf_len, "Token decode failed");

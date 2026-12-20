@@ -24,6 +24,22 @@ private data class StoreModel(
 // Feature #7: Curated GGUF Model Store sized for Poco X3 NFC (8GB RAM)
 private val STORE_MODELS = listOf(
     StoreModel(
+        name = "Qwen2.5-0.5B-Instruct (Q4_K_M)",
+        tier = "Fastest",
+        sizeLabel = "491 MB",
+        note = "Sub-second start & no <think> delay. Best for pure speed.",
+        fileName = "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        url = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+    ),
+    StoreModel(
+        name = "Qwen3-0.6B (Q4_K_M)",
+        tier = "Fastest",
+        sizeLabel = "~400 MB",
+        note = "Tiny modern Qwen3 with super fast CPU decoding.",
+        fileName = "Qwen3-0.6B-Q4_K_M.gguf",
+        url = "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf"
+    ),
+    StoreModel(
         name = "Qwen3.5-2B (Q4_K_M)",
         tier = "Balanced",
         sizeLabel = "1.28 GB",
