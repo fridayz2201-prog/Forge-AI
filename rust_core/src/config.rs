@@ -46,7 +46,7 @@ impl Default for AppSettings {
             // Never enable Adreno 618 GPU acceleration by default without verification.
             enable_gpu_experimental: false,
             temperature: 0.7,
-            max_gen_tokens: 192;
+            max_gen_tokens: 192,
             default_system_prompt:
                 "Be concise and helpful."
                     .to_string(),
