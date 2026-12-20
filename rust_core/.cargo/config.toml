@@ -1,0 +1,6 @@
+# Android ARM64 build notes:
+# Use `cargo ndk -t arm64-v8a --platform 26 build --release` (see scripts/build_rust_android.sh).
+# Avoid hardcoding machine-specific NDK paths here so the project builds anywhere.
+
+[target.aarch64-linux-android]
+rustflags = ["-C", "target-cpu=cortex-a76"]

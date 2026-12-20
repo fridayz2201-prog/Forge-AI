@@ -1,0 +1,484 @@
+package com.forgeai.app.overlay
+
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.net.Uri
+import android.os.BatteryManager
+import android.provider.AlarmClock
+import android.provider.CalendarContract
+import android.provider.Settings
+import android.view.KeyEvent
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+sealed class CommandResult {
+    data class Handled(val message: String, val speak: Boolean = true) : CommandResult()
+    data class PromptRewrite(val promptForLlm: String, val statusLabel: String) : CommandResult()
+    data object None : CommandResult()
+}
+
+/**
+ * Fast, offline command router supporting 19 easy voice commands on Android 12+.
+ * Falls back to CommandResult.None so open-ended questions go to the local Qwen LLM.
+ */
+object ForgeCommandRouter {
+
+    fun tryExecute(ctx: Context, rawText: String): CommandResult {
+        var text = rawText.trim()
+        if (text.isEmpty()) return CommandResult.None
+        // Strip natural wake/polite lead-ins so phrasing stays super flexible
+        text = text.replaceFirst(
+            Regex("(?i)^(?:hey\\s+|ok\\s+|yo\\s+)?(?:forge[,\\s]+)?(?:please\\s+|can you\\s+|could you\\s+|would you\\s+)?"),
+            ""
+        ).trim()
+        if (text.isEmpty()) return CommandResult.None
+        val lower = text.lowercase(Locale.getDefault()).trimEnd('.', '!', '?')
+
+        // ---- 1. Battery (#10) ----
+        if (lower.contains("battery")) {
+            val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            val charging = bm.isCharging
+            val msg = "Battery is $pct%" + if (charging) " and charging." else ", not charging."
+            return CommandResult.Handled(msg)
+        }
+
+        // ---- 2. Time & Date (#11) ----
+        if (lower == "time" || lower.contains("what time")) {
+            val t = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
+            return CommandResult.Handled("It's $t.")
+        }
+        if (lower == "date" || lower.contains("what's the date") || lower.contains("today's date") || lower.contains("what day")) {
+            val d = SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.getDefault()).format(Date())
+            return CommandResult.Handled("Today is $d.")
+        }
+
+        // ---- 3. Take a note (existing) ----
+        val notePrefixes = listOf(
+            "take a note and write ", "take a note saying ", "take a note ",
+            "write a note saying ", "write a note ", "create a note ",
+            "make a note ", "new note ", "note "
+        )
+        for (p in notePrefixes) {
+            if (lower.startsWith(p)) {
+                val body = text.substring(p.length).trim()
+                if (body.isNotEmpty()) return CommandResult.Handled(openNoteWithText(ctx, body))
+            }
+        }
+
+        // ---- 4. Show / Set Alarm (#1, #2) ----
+        if (lower.contains("show alarm") || lower.contains("my alarm") || lower == "alarms") {
+            return openSafe(ctx, Intent(AlarmClock.ACTION_SHOW_ALARMS), "Opening your alarms.")
+        }
+        if (lower.contains("alarm")) {
+            val m = Regex("""(\d{1,2})(?::(\d{2})|\s+(\d{2}))?\s*(am|pm)?""").find(lower)
+            if (m != null) {
+                var hour = m.groupValues[1].toIntOrNull() ?: 7
+                val min = (m.groupValues[2].ifEmpty { m.groupValues[3] }).toIntOrNull() ?: 0
+                val ampm = m.groupValues[4]
+                if (ampm == "pm" && hour in 1..11) hour += 12
+                if (ampm == "am" && hour == 12) hour = 0
+                hour = hour.coerceIn(0, 23)
+                val safeMin = min.coerceIn(0, 59)
+                val i = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                    putExtra(AlarmClock.EXTRA_HOUR, hour)
+                    putExtra(AlarmClock.EXTRA_MINUTES, safeMin)
+                    putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                }
+                val label = String.format(Locale.getDefault(), "%02d:%02d", hour, safeMin)
+                return openSafe(ctx, i, "Alarm set for $label.")
+            }
+        }
+
+        // ---- 5. Timer (existing) ----
+        Regex("""timer\s+(?:for\s+)?(\d+)\s*(second|sec|minute|min|hour|hr)s?""").find(lower)?.let { m ->
+            val amount = m.groupValues[1].toIntOrNull() ?: return@let
+            val unit = m.groupValues[2]
+            val sec = when {
+                unit.startsWith("h") -> amount * 3600
+                unit.startsWith("m") -> amount * 60
+                else -> amount
+            }
+            val i = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                putExtra(AlarmClock.EXTRA_LENGTH, sec)
+                putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            }
+            return openSafe(ctx, i, "Timer set for $amount $unit.")
+        }
+
+        // ---- 6. Flashlight (existing) ----
+        if (lower.contains("flashlight") || lower.contains("torch")) {
+            if (lower.contains("off") || lower.contains("stop") || lower.contains("close")) {
+                return CommandResult.Handled(setTorch(ctx, false))
+            }
+            if (lower.contains("on") || lower.contains("start") || lower.contains("open")) {
+                return CommandResult.Handled(setTorch(ctx, true))
+            }
+        }
+
+        // ---- 7. Call / Dial (#3) ----
+        if (lower.startsWith("call ") || lower.startsWith("dial ")) {
+            val target = text.substringAfter(' ').trim()
+            val digits = target.filter { it.isDigit() || it == '+' }
+            val i = if (digits.length >= 3) {
+                Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits"))
+            } else {
+                Intent(Intent.ACTION_DIAL)
+            }
+            return openSafe(ctx, i, if (digits.length >= 3) "Opening dialer for $digits." else "Opening dialer for $target.")
+        }
+
+        // ---- 8. SMS / WhatsApp draft (#4) ----
+        if (lower.startsWith("whatsapp ")) {
+            val body = text.substring(9).trim()
+            val i = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                setPackage("com.whatsapp")
+                putExtra(Intent.EXTRA_TEXT, body)
+            }
+            return openSafe(ctx, i, "Opening WhatsApp with your message.", "WhatsApp not installed.")
+        }
+        if (lower.startsWith("text ") || lower.startsWith("sms ")) {
+            val body = text.substringAfter(' ').trim()
+            val i = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")).apply {
+                putExtra("sms_body", body)
+            }
+            return openSafe(ctx, i, "Opening SMS draft.")
+        }
+
+        // ---- 9. Media Playback (#6) ----
+        if (lower in listOf("pause", "pause music", "stop music")) {
+            sendMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PAUSE)
+            return CommandResult.Handled("Paused.")
+        }
+        if (lower in listOf("play", "play music", "resume", "resume music")) {
+            sendMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY)
+            return CommandResult.Handled("Playing.")
+        }
+        if (lower in listOf("next", "next song", "skip", "skip song", "next track")) {
+            sendMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_NEXT)
+            return CommandResult.Handled("Skipped to next song.")
+        }
+        if (lower in listOf("previous", "previous song", "last song", "back song")) {
+            sendMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            return CommandResult.Handled("Previous song.")
+        }
+
+        // ---- 10. Volume Control (#7) ----
+        if (lower.contains("volume") || lower == "mute" || lower == "unmute") {
+            return CommandResult.Handled(handleVolume(ctx, lower))
+        }
+
+        // ---- 11. Screen Brightness (#8) ----
+        if (lower.contains("brightness") || lower.contains("dim screen") || lower.contains("dim the screen")) {
+            return CommandResult.Handled(handleBrightness(ctx, lower))
+        }
+
+        // ---- 12. Quick Settings Panels (#9) ----
+        if (lower.contains("wifi") || lower.contains("wi-fi")) {
+            return openSafe(ctx, Intent(Settings.Panel.ACTION_WIFI), "Opening Wi-Fi settings.")
+        }
+        if (lower.contains("bluetooth")) {
+            return openSafe(ctx, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), "Opening Bluetooth settings.")
+        }
+        if (lower.contains("hotspot")) {
+            return openSafe(ctx, Intent(Settings.ACTION_WIRELESS_SETTINGS), "Opening hotspot settings.")
+        }
+        if (lower.contains("airplane")) {
+            return openSafe(ctx, Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS), "Opening airplane mode settings.")
+        }
+
+        // ---- 13. Google Maps Navigation (#13) ----
+        val navPrefixes = listOf("navigate to ", "navigate ", "directions to ", "directions ", "map ")
+        for (p in navPrefixes) {
+            if (lower.startsWith(p)) {
+                val place = text.substring(p.length).trim()
+                if (place.isNotEmpty()) {
+                    val uri = Uri.parse("google.navigation:q=" + Uri.encode(place))
+                    val i = Intent(Intent.ACTION_VIEW, uri).setPackage("com.google.android.apps.maps")
+                    return openSafe(ctx, i, "Navigating to $place.", "Google Maps not found.")
+                }
+            }
+        }
+
+        // ---- 14. Search YouTube / Google (#14) ----
+        if (lower.startsWith("search youtube for ") || lower.startsWith("youtube ")) {
+            val q = text.replaceFirst(Regex("(?i)^(search youtube for|youtube)\\s+"), "").trim()
+            if (q.isNotEmpty()) {
+                val enc = URLEncoder.encode(q, "UTF-8")
+                val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$enc"))
+                return openSafe(ctx, i, "Searching YouTube for $q.")
+            }
+        }
+        if (lower.startsWith("search ") || lower.startsWith("google ")) {
+            val q = text.replaceFirst(Regex("(?i)^(search|google)\\s+(for\\s+)?"), "").trim()
+            if (q.isNotEmpty()) {
+                val enc = URLEncoder.encode(q, "UTF-8")
+                val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$enc"))
+                return openSafe(ctx, i, "Searching Google for $q.")
+            }
+        }
+
+        // ---- 15. Calendar Event / Reminder (#15) ----
+        if (lower.startsWith("remind me ") || lower.startsWith("calendar ")) {
+            val title = text.replaceFirst(Regex("(?i)^(remind me to|remind me|calendar)\\s+"), "").trim()
+            val i = Intent(Intent.ACTION_INSERT).apply {
+                data = CalendarContract.Events.CONTENT_URI
+                putExtra(CalendarContract.Events.TITLE, title.ifEmpty { "Reminder" })
+            }
+            return openSafe(ctx, i, "Opening calendar for: $title")
+        }
+
+        // ---- 16. Read / Summarize Clipboard (#16) ----
+        if (lower.contains("clipboard")) {
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()?.trim().orEmpty()
+            if (clip.isEmpty()) return CommandResult.Handled("Your clipboard is empty.")
+            if (lower.contains("summarize") || lower.contains("summary") || lower.contains("explain")) {
+                return CommandResult.PromptRewrite(
+                    "Summarize this clearly in 2 short sentences:\n$clip",
+                    "Summarizing clipboard..."
+                )
+            }
+            return CommandResult.Handled(clip.take(400))
+        }
+
+        // ---- 17 & 18. Accessibility Actions: Screenshot, Home, Recents, Lock ----
+        if (lower.contains("screenshot")) {
+            val svc = ForgeAccessibilityService.instance
+            return if (svc != null && svc.takeScreenshotAction()) {
+                CommandResult.Handled("Screenshot taken.")
+            } else {
+                openSafe(ctx, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "Turn on FORGE Accessibility to take screenshots.")
+            }
+        }
+        if (lower == "go home" || lower == "home screen") {
+            val svc = ForgeAccessibilityService.instance
+            return if (svc != null && svc.goHomeAction()) {
+                CommandResult.Handled("Going home.", speak = false)
+            } else {
+                openSafe(ctx, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "Turn on FORGE Accessibility first.")
+            }
+        }
+        if (lower == "recents" || lower.contains("recent apps")) {
+            val svc = ForgeAccessibilityService.instance
+            return if (svc != null && svc.recentsAction()) {
+                CommandResult.Handled("Opening recent apps.", speak = false)
+            } else {
+                openSafe(ctx, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "Turn on FORGE Accessibility first.")
+            }
+        }
+        if (lower == "lock" || lower == "lock screen") {
+            val svc = ForgeAccessibilityService.instance
+            return if (svc != null && svc.lockScreenAction()) {
+                CommandResult.Handled("Locked.", speak = false)
+            } else {
+                openSafe(ctx, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "Turn on FORGE Accessibility to lock screen.")
+            }
+        }
+
+        // ---- 19. Read Unread Notifications (#19) ----
+        if (lower.contains("notification") || lower.contains("what did i miss")) {
+            val nl = ForgeNotificationListener.instance
+            return if (nl != null) {
+                CommandResult.Handled(nl.readRecentSummary())
+            } else {
+                openSafe(ctx, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS), "Turn on FORGE Notification Access first.")
+            }
+        }
+
+        // ---- 20. Quick AI Prompt Shortcuts (#20) ----
+        if (lower.startsWith("translate ")) {
+            return CommandResult.PromptRewrite(
+                "Translate clearly and only give the translation: $text",
+                "Translating..."
+            )
+        }
+        if (lower.startsWith("fix grammar")) {
+            val body = text.substringAfter("grammar").trimStart(':', ' ')
+            return CommandResult.PromptRewrite(
+                "Fix grammar and spelling only, keep it natural: $body",
+                "Fixing grammar..."
+            )
+        }
+        if (lower.startsWith("explain ")) {
+            val body = text.substring(8).trim()
+            return CommandResult.PromptRewrite(
+                "Explain simply like I'm a beginner in 2 short sentences: $body",
+                "Explaining..."
+            )
+        }
+
+        // ---- 21. Offline Calculator & Conversions (#12) ----
+        tryMathOrConvert(lower)?.let { return CommandResult.Handled(it) }
+
+        // ---- 22. Open any installed app (existing) ----
+        for (p in listOf("open ", "launch ", "start ")) {
+            if (lower.startsWith(p)) {
+                val target = lower.substring(p.length).trim()
+                if (target.isNotEmpty()) return CommandResult.Handled(launchAppByName(ctx, target))
+            }
+        }
+
+        return CommandResult.None
+    }
+
+    private fun tryMathOrConvert(lower: String): String? {
+        // X% of Y
+        Regex("""(\d+(?:\.\d+)?)\s*(?:%|percent)\s+of\s+(\d+(?:\.\d+)?)""").find(lower)?.let { m ->
+            val pct = m.groupValues[1].toDouble()
+            val total = m.groupValues[2].toDouble()
+            return "${fmtNum(pct)}% of ${fmtNum(total)} is ${fmtNum(total * pct / 100.0)}."
+        }
+        // Unit conversions
+        Regex("""(\d+(?:\.\d+)?)\s*(miles?|mi|km|kilometers?|kg|lb|pounds?|c|f)\s+(?:to|in)\s+(miles?|mi|km|kilometers?|kg|lb|pounds?|c|f)""").find(lower)?.let { m ->
+            val v = m.groupValues[1].toDouble()
+            val from = m.groupValues[2].first()
+            val to = m.groupValues[3].first()
+            val res = when {
+                from == 'm' && to == 'k' -> v * 1.60934 to "km"
+                from == 'k' && to == 'm' -> v / 1.60934 to "miles"
+                from == 'k' && (to == 'l' || to == 'p') -> v * 2.20462 to "lb"
+                (from == 'l' || from == 'p') && to == 'k' -> v / 2.20462 to "kg"
+                from == 'c' && to == 'f' -> (v * 9.0 / 5.0 + 32.0) to "°F"
+                from == 'f' && to == 'c' -> ((v - 32.0) * 5.0 / 9.0) to "°C"
+                else -> null
+            }
+            if (res != null) return "${fmtNum(v)} = ${fmtNum(res.first)} ${res.second}."
+        }
+        // Simple arithmetic (a + b, a - b, a * b, a / b)
+        Regex("""(\d+(?:\.\d+)?)\s*(\+|plus|-|minus|\*|x|times|/|divided by)\s*(\d+(?:\.\d+)?)""").find(lower)?.let { m ->
+            val a = m.groupValues[1].toDouble()
+            val op = m.groupValues[2]
+            val b = m.groupValues[3].toDouble()
+            val r = when (op) {
+                "+", "plus" -> a + b
+                "-", "minus" -> a - b
+                "*", "x", "times" -> a * b
+                "/", "divided by" -> if (b != 0.0) a / b else return "Cannot divide by zero."
+                else -> return null
+            }
+            return "${fmtNum(r)}."
+        }
+        return null
+    }
+
+    private fun fmtNum(v: Double): String {
+        return if (v % 1.0 == 0.0) v.toLong().toString() else String.format(Locale.getDefault(), "%.2f", v)
+    }
+
+    private fun handleVolume(ctx: Context, lower: String): String {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (lower.contains("unmute")) {
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI)
+            return "Unmuted."
+        }
+        if (lower.contains("mute")) {
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+            return "Muted."
+        }
+        Regex("""(\d{1,3})""").find(lower)?.let { m ->
+            val pct = (m.groupValues[1].toIntOrNull() ?: 50).coerceIn(0, 100)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, (max * pct) / 100, AudioManager.FLAG_SHOW_UI)
+            return "Volume set to $pct%."
+        }
+        if (lower.contains("up") || lower.contains("louder") || lower.contains("increase")) {
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+            return "Volume up."
+        }
+        if (lower.contains("down") || lower.contains("quieter") || lower.contains("lower")) {
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+            return "Volume down."
+        }
+        return "Try: volume up, volume down, mute, or volume 50."
+    }
+
+    private fun handleBrightness(ctx: Context, lower: String): String {
+        if (!Settings.System.canWrite(ctx)) {
+            val i = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${ctx.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { ctx.startActivity(i) }
+            return "Allow 'Modify system settings' for FORGE to control brightness."
+        }
+        val level = when {
+            lower.contains("max") || lower.contains("full") || lower.contains("high") -> 255
+            lower.contains("dim") || lower.contains("low") || lower.contains("min") -> 25
+            else -> Regex("""(\d{1,3})""").find(lower)?.groupValues?.get(1)?.toIntOrNull()
+                ?.coerceIn(5, 100)?.let { (it * 255) / 100 } ?: 128
+        }
+        Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+        Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, level)
+        val pct = (level * 100) / 255
+        return "Brightness set to $pct%."
+    }
+
+    private fun sendMediaKey(ctx: Context, keyCode: Int) {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+    }
+
+    private fun openSafe(ctx: Context, intent: Intent, okMsg: String, failMsg: String = "Could not open that on this device."): CommandResult {
+        return try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(intent)
+            CommandResult.Handled(okMsg)
+        } catch (_: Exception) {
+            CommandResult.Handled(failMsg)
+        }
+    }
+
+    private fun openNoteWithText(ctx: Context, body: String): String {
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "FORGE Note")
+            putExtra(Intent.EXTRA_TEXT, body)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            ctx.startActivity(Intent.createChooser(shareIntent, "Save note to...").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            "Opening notes with: \"$body\""
+        } catch (_: Exception) {
+            "Could not open a notes app."
+        }
+    }
+
+    private fun setTorch(ctx: Context, enabled: Boolean): String {
+        return try {
+            val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return "Flashlight not available."
+            cm.setTorchMode(cameraId, enabled)
+            if (enabled) "Flashlight turned on." else "Flashlight turned off."
+        } catch (_: Exception) {
+            "Could not toggle flashlight."
+        }
+    }
+
+    private fun launchAppByName(ctx: Context, target: String): String {
+        val pm = ctx.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(mainIntent, 0)
+        val match = apps.firstOrNull { it.loadLabel(pm).toString().lowercase(Locale.getDefault()) == target }
+            ?: apps.firstOrNull { it.loadLabel(pm).toString().lowercase(Locale.getDefault()).contains(target) }
+        return if (match != null) {
+            val launch = pm.getLaunchIntentForPackage(match.activityInfo.packageName)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (launch != null) {
+                ctx.startActivity(launch)
+                "Opening ${match.loadLabel(pm)}."
+            } else {
+                "Could not launch ${match.loadLabel(pm)}."
+            }
+        } else {
+            "App \"$target\" not found."
+        }
+    }
+}
