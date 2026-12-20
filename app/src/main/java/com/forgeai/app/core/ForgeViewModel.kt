@@ -485,8 +485,17 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
     fun clearAllConversations() {
         if (!ForgeNative.isLoaded) return
         viewModelScope.launch(Dispatchers.IO) {
+            ForgeNative.nativeStopGeneration()
+            _uiState.update {
+                it.copy(
+                    isGenerating = false,
+                    streamingBuffer = "",
+                    conversations = emptyList(),
+                    activeConversationId = null,
+                    messages = emptyList()
+                )
+            }
             ForgeNative.nativeClearConversations()
-            _uiState.update { it.copy(conversations = emptyList(), activeConversationId = null, messages = emptyList()) }
             setBanner("Chat history cleared.")
         }
     }

@@ -7,7 +7,10 @@
 #include <vector>
 
 #if defined(FORGE_HAS_LLAMA_CPP) && FORGE_HAS_LLAMA_CPP
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #include "llama.h"
+#pragma GCC diagnostic pop
 #endif
 
 static void write_err(char* buf, int len, const char* msg) {
@@ -15,12 +18,43 @@ static void write_err(char* buf, int len, const char* msg) {
     std::snprintf(buf, static_cast<size_t>(len), "%s", msg ? msg : "Unknown error");
 }
 
+// Returns the length of the longest valid UTF-8 prefix of `s`.
+// Prevents sending split multi-byte characters across JNI.
+static size_t valid_utf8_prefix_len(const std::string& s) {
+    size_t i = 0;
+    const size_t n = s.size();
+    while (i < n) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        size_t need = 0;
+        if (c < 0x80) {
+            need = 1;
+        } else if ((c & 0xE0) == 0xC0) {
+            need = 2;
+        } else if ((c & 0xF0) == 0xE0) {
+            need = 3;
+        } else if ((c & 0xF8) == 0xF0) {
+            need = 4;
+        } else {
+            // Invalid leading byte; emit up to here so we don't stall.
+            return i + 1;
+        }
+        if (i + need > n) {
+            break;
+        }
+        i += need;
+    }
+    return i;
+}
+
 #if defined(FORGE_HAS_LLAMA_CPP) && FORGE_HAS_LLAMA_CPP
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 
 struct ForgeLlamaHandle {
     llama_model* model = nullptr;
     llama_context* ctx = nullptr;
-    int n_ctx = 2048;
+    int n_ctx = 1024;
     int n_threads = 4;
 };
 
@@ -48,11 +82,18 @@ extern "C" void* forge_llama_load_model(
     }
 
     llama_model_params mparams = llama_model_default_params();
-    mparams.use_mmap = (use_mmap != 0);
-    mparams.use_mlock = (use_mlock != 0);
+    if (use_mmap != 0 && use_mlock != 0) {
+        mparams.load_mode = LLAMA_LOAD_MODE_MMAP_MLOCK;
+    } else if (use_mlock != 0) {
+        mparams.load_mode = LLAMA_LOAD_MODE_MLOCK;
+    } else if (use_mmap != 0) {
+        mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
+    } else {
+        mparams.load_mode = LLAMA_LOAD_MODE_NONE;
+    }
     mparams.n_gpu_layers = n_gpu_layers;
 
-    llama_model* model = llama_load_model_from_file(path, mparams);
+    llama_model* model = llama_model_load_from_file(path, mparams);
     if (!model) {
         write_err(err_buf, err_buf_len, "llama.cpp failed to load GGUF model (corrupt or unsupported arch)");
         return nullptr;
@@ -60,12 +101,14 @@ extern "C" void* forge_llama_load_model(
 
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = static_cast<uint32_t>(n_ctx > 0 ? n_ctx : 1024);
+    cparams.n_batch = 512;
+    cparams.n_ubatch = 256;
     cparams.n_threads = n_threads > 0 ? n_threads : 4;
     cparams.n_threads_batch = cparams.n_threads;
 
-    llama_context* ctx = llama_new_context_with_model(model, cparams);
+    llama_context* ctx = llama_init_from_model(model, cparams);
     if (!ctx) {
-        llama_free_model(model);
+        llama_model_free(model);
         write_err(err_buf, err_buf_len, "Failed to allocate llama.cpp context (insufficient RAM?)");
         return nullptr;
     }
@@ -86,7 +129,7 @@ extern "C" void forge_llama_free_model(void* raw) {
         handle->ctx = nullptr;
     }
     if (handle->model) {
-        llama_free_model(handle->model);
+        llama_model_free(handle->model);
         handle->model = nullptr;
     }
     delete handle;
@@ -118,7 +161,7 @@ extern "C" int forge_llama_generate(
         return -1;
     }
 
-    llama_kv_cache_clear(handle->ctx);
+    llama_memory_clear(llama_get_memory(handle->ctx), true);
 
     const int prompt_len = static_cast<int>(std::strlen(prompt));
     std::vector<llama_token> tokens(static_cast<size_t>(prompt_len) + 8);
@@ -149,13 +192,21 @@ extern "C" int forge_llama_generate(
     }
 
     llama_sampler* smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(64, repeat_penalty, 0.0f, 0.0f));
-    llama_sampler_chain_add(smpl, llama_sampler_init_top_p(top_p, 1));
-    llama_sampler_chain_add(smpl, llama_sampler_init_temp(temperature));
-    llama_sampler_chain_add(smpl, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+    llama_sampler_chain_add(
+        smpl,
+        llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, repeat_penalty, 0.0f, 0.0f)
+    );
+    if (temperature <= 0.01f) {
+        llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
+    } else {
+        llama_sampler_chain_add(smpl, llama_sampler_init_top_p(top_p, 1));
+        llama_sampler_chain_add(smpl, llama_sampler_init_temp(temperature));
+        llama_sampler_chain_add(smpl, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+    }
 
     int result_code = 0;
     char piece_buf[256];
+    std::string utf8_pending;
 
     for (int i = 0; i < max_tokens && (n_prompt + i) < handle->n_ctx; ++i) {
         llama_token next_tok = llama_sampler_sample(smpl, handle->ctx, -1);
@@ -167,17 +218,22 @@ extern "C" int forge_llama_generate(
 
         int n_piece = llama_token_to_piece(vocab, next_tok, piece_buf, sizeof(piece_buf) - 1, 0, true);
         if (n_piece > 0) {
-            piece_buf[n_piece] = '\0';
-            if (first_token) {
-                const auto t_first = std::chrono::steady_clock::now();
-                if (out_ttft_ms) {
-                    *out_ttft_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_first - t_start).count();
+            utf8_pending.append(piece_buf, static_cast<size_t>(n_piece));
+            const size_t ready = valid_utf8_prefix_len(utf8_pending);
+            if (ready > 0) {
+                std::string chunk = utf8_pending.substr(0, ready);
+                utf8_pending.erase(0, ready);
+                if (first_token) {
+                    const auto t_first = std::chrono::steady_clock::now();
+                    if (out_ttft_ms) {
+                        *out_ttft_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_first - t_start).count();
+                    }
+                    first_token = false;
                 }
-                first_token = false;
-            }
-            if (callback && callback(piece_buf, user_data) != 0) {
-                result_code = 1; // Cancelled
-                break;
+                if (callback && callback(chunk.c_str(), user_data) != 0) {
+                    result_code = 1; // Cancelled
+                    break;
+                }
             }
         }
 
@@ -190,11 +246,17 @@ extern "C" int forge_llama_generate(
         }
     }
 
+    if (result_code == 0 && !utf8_pending.empty() && callback) {
+        callback(utf8_pending.c_str(), user_data);
+    }
+
     llama_sampler_free(smpl);
     if (out_tokens) *out_tokens = generated;
     if (first_token && out_ttft_ms) *out_ttft_ms = 0;
     return result_code;
 }
+
+#pragma GCC diagnostic pop
 
 #else
 
@@ -202,9 +264,7 @@ extern "C" int forge_llama_is_available(void) {
     return 0;
 }
 
-extern "C" void forge_llama_backend_init(void) {
-    // Backend not linked; explicit reporting handled below.
-}
+extern "C" void forge_llama_backend_init(void) {}
 
 extern "C" void* forge_llama_load_model(
     const char*, int, int, int, int, int,

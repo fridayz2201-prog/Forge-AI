@@ -1,6 +1,6 @@
 //! Safe Rust wrapper around the `llama_bridge.cpp` C ABI (`libllama_bridge.so`).
-//! Provides reliable CPU NEON inference and explicit backend-unavailable reporting
-//! when `third_party/llama.cpp` was not linked during the build.
+//! Dynamically loads `libllama_bridge.so` via `dlopen`/`dlsym` to avoid Android
+//! bionic linker namespace issues.
 
 use crate::error::{ForgeError, ForgeResult};
 use crate::runtime::engine::{GenerationOutput, GenerationParams, InferenceEngine, LoadConfig};
@@ -11,59 +11,106 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 #[cfg(target_os = "android")]
-extern "C" {
-    fn forge_llama_is_available() -> c_int;
-    fn forge_llama_backend_init();
-    fn forge_llama_load_model(
-        path: *const c_char,
-        n_ctx: c_int,
-        n_threads: c_int,
-        use_mmap: c_int,
-        use_mlock: c_int,
-        n_gpu_layers: c_int,
-        err_buf: *mut c_char,
-        err_buf_len: c_int,
-    ) -> *mut c_void;
-    fn forge_llama_free_model(handle: *mut c_void);
-    fn forge_llama_generate(
-        handle: *mut c_void,
-        prompt: *const c_char,
-        max_tokens: c_int,
-        temperature: c_float,
-        top_p: c_float,
-        repeat_penalty: c_float,
-        callback: extern "C" fn(token_utf8: *const c_char, user_data: *mut c_void) -> c_int,
-        user_data: *mut c_void,
-        out_tokens: *mut c_int,
-        out_ttft_ms: *mut i64,
-        err_buf: *mut c_char,
-        err_buf_len: c_int,
-    ) -> c_int;
+mod dyn_bridge {
+    use once_cell::sync::OnceCell;
+    use std::ffi::CString;
+    use std::os::raw::{c_char, c_float, c_int, c_void};
+
+    const RTLD_NOW: c_int = 2;
+
+    extern "C" {
+        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+
+    pub type TokenCb = extern "C" fn(token_utf8: *const c_char, user_data: *mut c_void) -> c_int;
+
+    pub struct BridgeFns {
+        pub is_available: unsafe extern "C" fn() -> c_int,
+        pub backend_init: unsafe extern "C" fn(),
+        pub load_model: unsafe extern "C" fn(
+            path: *const c_char,
+            n_ctx: c_int,
+            n_threads: c_int,
+            use_mmap: c_int,
+            use_mlock: c_int,
+            n_gpu_layers: c_int,
+            err_buf: *mut c_char,
+            err_buf_len: c_int,
+        ) -> *mut c_void,
+        pub free_model: unsafe extern "C" fn(handle: *mut c_void),
+        pub generate: unsafe extern "C" fn(
+            handle: *mut c_void,
+            prompt: *const c_char,
+            max_tokens: c_int,
+            temperature: c_float,
+            top_p: c_float,
+            repeat_penalty: c_float,
+            callback: TokenCb,
+            user_data: *mut c_void,
+            out_tokens: *mut c_int,
+            out_ttft_ms: *mut i64,
+            err_buf: *mut c_char,
+            err_buf_len: c_int,
+        ) -> c_int,
+    }
+
+    unsafe impl Send for BridgeFns {}
+    unsafe impl Sync for BridgeFns {}
+
+    static BRIDGE: OnceCell<Option<BridgeFns>> = OnceCell::new();
+
+    unsafe fn sym<T>(lib: *mut c_void, name: &str) -> Option<T> {
+        let cname = CString::new(name).ok()?;
+        let ptr = dlsym(lib, cname.as_ptr());
+        if ptr.is_null() {
+            None
+        } else {
+            Some(std::mem::transmute_copy::<*mut c_void, T>(&ptr))
+        }
+    }
+
+    pub fn get() -> Option<&'static BridgeFns> {
+        BRIDGE
+            .get_or_init(|| unsafe {
+                let lib_name = CString::new("libllama_bridge.so").ok()?;
+                let lib = dlopen(lib_name.as_ptr(), RTLD_NOW);
+                if lib.is_null() {
+                    return None;
+                }
+                Some(BridgeFns {
+                    is_available: sym(lib, "forge_llama_is_available")?,
+                    backend_init: sym(lib, "forge_llama_backend_init")?,
+                    load_model: sym(lib, "forge_llama_load_model")?,
+                    free_model: sym(lib, "forge_llama_free_model")?,
+                    generate: sym(lib, "forge_llama_generate")?,
+                })
+            })
+            .as_ref()
+    }
 }
 
 struct StreamState<'a> {
     cancel_flag: &'a AtomicBool,
     on_token: &'a mut dyn FnMut(&str),
     collected: String,
-    first_token_seen: bool,
 }
 
 #[cfg(target_os = "android")]
 extern "C" fn rust_token_cb(token_utf8: *const c_char, user_data: *mut c_void) -> c_int {
     if user_data.is_null() {
-        return 1; // Stop
+        return 1;
     }
     let state = unsafe { &mut *(user_data as *mut StreamState<'_>) };
     if state.cancel_flag.load(Ordering::Relaxed) {
-        return 1; // Signal C bridge to stop decoding
+        return 1;
     }
     if !token_utf8.is_null() {
         let piece = unsafe { CStr::from_ptr(token_utf8).to_string_lossy() };
-        state.first_token_seen = true;
         state.collected.push_str(&piece);
         (state.on_token)(&piece);
     }
-    0 // Continue
+    0
 }
 
 pub struct LlamaCppEngine {
@@ -84,8 +131,8 @@ impl Default for LlamaCppEngine {
 impl LlamaCppEngine {
     pub fn new() -> Self {
         #[cfg(target_os = "android")]
-        unsafe {
-            forge_llama_backend_init();
+        if let Some(fns) = dyn_bridge::get() {
+            unsafe { (fns.backend_init)() };
         }
         Self {
             #[cfg(target_os = "android")]
@@ -109,7 +156,9 @@ impl InferenceEngine for LlamaCppEngine {
     fn is_backend_available(&self) -> bool {
         #[cfg(target_os = "android")]
         {
-            unsafe { forge_llama_is_available() != 0 }
+            dyn_bridge::get()
+                .map(|fns| unsafe { (fns.is_available)() != 0 })
+                .unwrap_or(false)
         }
         #[cfg(not(target_os = "android"))]
         {
@@ -122,16 +171,19 @@ impl InferenceEngine for LlamaCppEngine {
 
         #[cfg(target_os = "android")]
         {
-            if !self.is_backend_available() {
+            let fns = dyn_bridge::get().ok_or_else(|| {
+                ForgeError::BackendUnavailable("libllama_bridge.so could not be loaded".to_string())
+            })?;
+            if unsafe { (fns.is_available)() == 0 } {
                 return Err(ForgeError::BackendUnavailable(
-                    "llama.cpp native backend is not linked in this build. Clone llama.cpp into third_party/llama.cpp and rebuild.".to_string(),
+                    "llama.cpp native backend is not linked in this build.".to_string(),
                 ));
             }
             let c_path = CString::new(model_path.to_string_lossy().as_bytes())
                 .map_err(|_| ForgeError::InvalidInput("Invalid model path".to_string()))?;
             let mut err_buf = vec![0u8; 512];
             let ptr = unsafe {
-                forge_llama_load_model(
+                (fns.load_model)(
                     c_path.as_ptr(),
                     cfg.context_length as c_int,
                     cfg.threads as c_int,
@@ -172,7 +224,9 @@ impl InferenceEngine for LlamaCppEngine {
         #[cfg(target_os = "android")]
         {
             if !self.handle.is_null() {
-                unsafe { forge_llama_free_model(self.handle) };
+                if let Some(fns) = dyn_bridge::get() {
+                    unsafe { (fns.free_model)(self.handle) };
+                }
                 self.handle = std::ptr::null_mut();
             }
         }
@@ -195,6 +249,9 @@ impl InferenceEngine for LlamaCppEngine {
 
         #[cfg(target_os = "android")]
         {
+            let fns = dyn_bridge::get().ok_or_else(|| {
+                ForgeError::BackendUnavailable("libllama_bridge.so could not be loaded".to_string())
+            })?;
             let started = Instant::now();
             let c_prompt = CString::new(params.prompt.as_bytes())
                 .map_err(|_| ForgeError::InvalidInput("Prompt contains null byte".to_string()))?;
@@ -202,14 +259,13 @@ impl InferenceEngine for LlamaCppEngine {
                 cancel_flag,
                 on_token,
                 collected: String::new(),
-                first_token_seen: false,
             };
             let mut out_tokens: c_int = 0;
             let mut out_ttft_ms: i64 = 0;
             let mut err_buf = vec![0u8; 512];
 
             let rc = unsafe {
-                forge_llama_generate(
+                (fns.generate)(
                     self.handle,
                     c_prompt.as_ptr(),
                     params.max_tokens as c_int,

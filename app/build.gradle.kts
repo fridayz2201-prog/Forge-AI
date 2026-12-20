@@ -13,8 +13,8 @@ android {
         applicationId = "com.forgeai.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -24,10 +24,12 @@ android {
             cmake {
                 arguments += listOf(
                     "-DANDROID_STL=c++_shared",
+                    "-DCMAKE_BUILD_TYPE=Release",
                     "-DGGML_OPENMP=OFF",
                     "-DGGML_LLAMAFILE=OFF"
                 )
-                cppFlags += listOf("-std=c++17", "-O3")
+                cFlags += listOf("-O3", "-DNDEBUG")
+                cppFlags += listOf("-std=c++17", "-O3", "-DNDEBUG")
             }
         }
     }

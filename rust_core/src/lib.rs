@@ -365,6 +365,11 @@ impl ForgeCore {
         };
 
         let output = gen_res?;
+        let conv_exists = self
+            .db
+            .list_conversations()?
+            .iter()
+            .any(|c| c.id == conversation_id);
         let assistant_rec = MessageRecord {
             id: Uuid::new_v4().to_string(),
             conversation_id: conversation_id.to_string(),
@@ -374,7 +379,9 @@ impl ForgeCore {
             duration_ms: Some(output.total_duration_ms),
             created_at: Utc::now().to_rfc3339(),
         };
-        self.db.add_message(&assistant_rec)?;
+        if conv_exists && !output.cancelled {
+            self.db.add_message(&assistant_rec)?;
+        }
         Ok(assistant_rec)
     }
 

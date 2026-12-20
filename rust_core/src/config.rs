@@ -13,7 +13,7 @@ pub const LOW_MEM_MAX_CTX: u32 = 1_024;
 /// Hard ceiling for CPU threads to avoid saturating all 8 Kryo 470 cores & overheating.
 pub const MAX_ALLOWED_THREADS: u32 = 8;
 /// Default CPU threads leaving 2 cores free for Android UI & thermal headroom.
-pub const DEFAULT_THREADS: u32 = 6;
+pub const DEFAULT_THREADS: u32 = 4;
 /// Idle auto-unload timeout in seconds (10 minutes).
 pub const DEFAULT_IDLE_UNLOAD_SECS: u64 = 600;
 
@@ -39,16 +39,16 @@ impl Default for AppSettings {
             dark_mode: true,
             low_memory_mode: false,
             cpu_threads: DEFAULT_THREADS,
-            context_length: 2_048,
+            context_length: 1_024,
             default_model_id: None,
             download_dir: "models".to_string(),
             idle_unload_seconds: DEFAULT_IDLE_UNLOAD_SECS,
             // Never enable Adreno 618 GPU acceleration by default without verification.
             enable_gpu_experimental: false,
             temperature: 0.7,
-            max_gen_tokens: 512,
+            max_gen_tokens: 256,
             default_system_prompt:
-                "You are a concise, helpful assistant running completely offline on Android."
+                "Be concise and helpful."
                     .to_string(),
             privacy_disable_remote_checks: true,
         }
