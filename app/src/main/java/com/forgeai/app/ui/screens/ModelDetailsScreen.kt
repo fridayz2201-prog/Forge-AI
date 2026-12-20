@@ -116,7 +116,7 @@ fun ModelDetailsScreen(
         } else {
             Button(
                 onClick = { onLoad(model.id) },
-                enabled = model.format == "GGUF",
+                enabled = model.format.equals("GGUF", ignoreCase = true),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(if (model.format == "GGUF") "Load Model Offline" else "Inference Not Supported for ${model.format}")
