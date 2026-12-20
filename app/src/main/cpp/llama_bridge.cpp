@@ -7,6 +7,8 @@
 #include <vector>
 
 #if defined(FORGE_HAS_LLAMA_CPP) && FORGE_HAS_LLAMA_CPP
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #include "llama.h"
 #endif
 
@@ -48,11 +50,18 @@ extern "C" void* forge_llama_load_model(
     }
 
     llama_model_params mparams = llama_model_default_params();
-    mparams.use_mmap = (use_mmap != 0);
-    mparams.use_mlock = (use_mlock != 0);
+    if (use_mmap != 0 && use_mlock != 0) {
+        mparams.load_mode = LLAMA_LOAD_MODE_MMAP_MLOCK;
+    } else if (use_mmap != 0) {
+        mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
+    } else if (use_mlock != 0) {
+        mparams.load_mode = LLAMA_LOAD_MODE_MLOCK;
+    } else {
+        mparams.load_mode = LLAMA_LOAD_MODE_NONE;
+    }
     mparams.n_gpu_layers = n_gpu_layers;
 
-    llama_model* model = llama_load_model_from_file(path, mparams);
+    llama_model* model = llama_model_load_from_file(path, mparams);
     if (!model) {
         write_err(err_buf, err_buf_len, "llama.cpp failed to load GGUF model (corrupt or unsupported arch)");
         return nullptr;
@@ -63,9 +72,9 @@ extern "C" void* forge_llama_load_model(
     cparams.n_threads = n_threads > 0 ? n_threads : 4;
     cparams.n_threads_batch = cparams.n_threads;
 
-    llama_context* ctx = llama_new_context_with_model(model, cparams);
+    llama_context* ctx = llama_init_from_model(model, cparams);
     if (!ctx) {
-        llama_free_model(model);
+        llama_model_free(model);
         write_err(err_buf, err_buf_len, "Failed to allocate llama.cpp context (insufficient RAM?)");
         return nullptr;
     }
@@ -86,7 +95,7 @@ extern "C" void forge_llama_free_model(void* raw) {
         handle->ctx = nullptr;
     }
     if (handle->model) {
-        llama_free_model(handle->model);
+        llama_model_free(handle->model);
         handle->model = nullptr;
     }
     delete handle;
@@ -118,7 +127,7 @@ extern "C" int forge_llama_generate(
         return -1;
     }
 
-    llama_kv_cache_clear(handle->ctx);
+    llama_memory_clear(llama_get_memory(handle->ctx), true);
 
     const int prompt_len = static_cast<int>(std::strlen(prompt));
     std::vector<llama_token> tokens(static_cast<size_t>(prompt_len) + 8);
@@ -176,7 +185,7 @@ extern "C" int forge_llama_generate(
                 first_token = false;
             }
             if (callback && callback(piece_buf, user_data) != 0) {
-                result_code = 1; // Cancelled
+                result_code = 1;
                 break;
             }
         }
@@ -196,15 +205,15 @@ extern "C" int forge_llama_generate(
     return result_code;
 }
 
+#pragma GCC diagnostic pop
+
 #else
 
 extern "C" int forge_llama_is_available(void) {
     return 0;
 }
 
-extern "C" void forge_llama_backend_init(void) {
-    // Backend not linked; explicit reporting handled below.
-}
+extern "C" void forge_llama_backend_init(void) {}
 
 extern "C" void* forge_llama_load_model(
     const char*, int, int, int, int, int,
