@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -25,6 +26,15 @@ fun ChatScreen(
     val ctx = LocalContext.current
     var input by remember { mutableStateOf("") }
     var showClearDialog by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    // Keep latest message / streaming reply visible above the keyboard
+    LaunchedEffect(state.messages.size, state.streamingBuffer.length) {
+        val total = state.messages.size + if (state.isGenerating) 1 else 0
+        if (total > 0) {
+            listState.scrollToItem(total - 1)
+        }
+    }
 
     if (showClearDialog) {
         ConfirmActionDialog(
@@ -39,7 +49,12 @@ fun ChatScreen(
         )
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .padding(12.dp)
+    ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Offline AI Chat", style = MaterialTheme.typography.titleLarge)
@@ -63,6 +78,7 @@ fun ChatScreen(
         Spacer(Modifier.height(8.dp))
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
