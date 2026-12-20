@@ -24,10 +24,12 @@ android {
             cmake {
                 arguments += listOf(
                     "-DANDROID_STL=c++_shared",
+                    "-DCMAKE_BUILD_TYPE=Release",
                     "-DGGML_OPENMP=OFF",
                     "-DGGML_LLAMAFILE=OFF"
                 )
-                cppFlags += listOf("-std=c++17", "-O3")
+                cFlags += listOf("-O3", "-DNDEBUG")
+                cppFlags += listOf("-std=c++17", "-O3", "-DNDEBUG")
             }
         }
     }
