@@ -138,14 +138,14 @@ data class BenchmarkItem(
 data class AppSettings(
     val darkMode: Boolean = true,
     val lowMemoryMode: Boolean = false,
-    val cpuThreads: Int = 2;
+    val cpuThreads: Int = 2,
     val contextLength: Int = 1024,
     val defaultModelId: String? = null,
     val downloadDir: String = "models",
     val idleUnloadSeconds: Long = 600,
     val enableGpuExperimental: Boolean = false,
     val temperature: Float = 0.7f,
-    val maxGenTokens: Int = 192;
+    val maxGenTokens: Int = 192,
     val defaultSystemPrompt: String = "Be concise and helpful.",
     val privacyDisableRemoteChecks: Boolean = true
 )
