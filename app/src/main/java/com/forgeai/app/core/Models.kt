@@ -138,15 +138,15 @@ data class BenchmarkItem(
 data class AppSettings(
     val darkMode: Boolean = true,
     val lowMemoryMode: Boolean = false,
-    val cpuThreads: Int = 6,
-    val contextLength: Int = 2048,
+    val cpuThreads: Int = 4,
+    val contextLength: Int = 1024,
     val defaultModelId: String? = null,
     val downloadDir: String = "models",
     val idleUnloadSeconds: Long = 600,
     val enableGpuExperimental: Boolean = false,
     val temperature: Float = 0.7f,
-    val maxGenTokens: Int = 512,
-    val defaultSystemPrompt: String = "You are a concise, helpful assistant running completely offline on Android.",
+    val maxGenTokens: Int = 256,
+    val defaultSystemPrompt: String = "Be concise and helpful.",
     val privacyDisableRemoteChecks: Boolean = true
 )
 
@@ -166,6 +166,9 @@ data class ForgeUiState(
     val messages: List<ChatMessage> = emptyList(),
     val isGenerating: Boolean = false,
     val streamingBuffer: String = "",
+    val liveTokensPerSec: Double = 0.0,
+    val liveGenTokens: Int = 0,
+    val localMemories: List<String> = emptyList(),
     val benchmarks: List<BenchmarkItem> = emptyList(),
     val isBenchmarking: Boolean = false,
     val settings: AppSettings = AppSettings(),

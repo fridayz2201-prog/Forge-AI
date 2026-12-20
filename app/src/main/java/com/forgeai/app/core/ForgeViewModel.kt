@@ -1,6 +1,7 @@
 package com.forgeai.app.core
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
@@ -20,7 +21,12 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
     private val _uiState = MutableStateFlow(ForgeUiState())
     val uiState: StateFlow<ForgeUiState> = _uiState.asStateFlow()
 
+    private val memPrefs by lazy {
+        getApplication<Application>().getSharedPreferences("forge_local_memory", Context.MODE_PRIVATE)
+    }
+
     init {
+        loadLocalMemories()
         if (!ForgeNative.isLoaded) {
             setBanner("Native core not loaded: ${ForgeNative.loadError ?: "build libforge_core.so"}", true)
         } else {
@@ -435,6 +441,94 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
         _uiState.update { it.copy(messages = msgs) }
     }
 
+    private fun buildSystemPromptWithMemory(): String {
+        val base = _uiState.value.settings.defaultSystemPrompt.trim()
+        val mems = _uiState.value.localMemories.filter { it.isNotBlank() }
+        if (mems.isEmpty()) return base
+        val bullets = mems.joinToString("\n") { "- $it" }
+        return if (base.isEmpty()) "Remember about the user:\n$bullets"
+        else "$base\n\nRemember about the user:\n$bullets"
+    }
+
+    private fun loadLocalMemories() {
+        val saved = memPrefs.getString("facts_json", "[]") ?: "[]"
+        val arr = runCatching { JSONArray(saved) }.getOrDefault(JSONArray())
+        val list = buildList {
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i).trim()
+                if (item.isNotEmpty()) add(item)
+            }
+        }
+        _uiState.update { it.copy(localMemories = list) }
+    }
+
+    private fun persistLocalMemories(list: List<String>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        memPrefs.edit().putString("facts_json", arr.toString()).apply()
+        _uiState.update { it.copy(localMemories = list) }
+    }
+
+    fun addLocalMemory(fact: String) {
+        val clean = fact.trim()
+        if (clean.isEmpty()) return
+        val updated = (_uiState.value.localMemories + clean).distinct()
+        persistLocalMemories(updated)
+        setBanner("Saved to local offline memory.")
+    }
+
+    fun removeLocalMemory(index: Int) {
+        val current = _uiState.value.localMemories
+        if (index !in current.indices) return
+        persistLocalMemories(current.filterIndexed { i, _ -> i != index })
+    }
+
+    fun newConversation() {
+        if (!ForgeNative.isLoaded) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (_uiState.value.isGenerating) {
+                ForgeNative.nativeStopGeneration()
+            }
+            val created = parseOkDataObject(
+                ForgeNative.nativeCreateConversation(
+                    "New Chat",
+                    buildSystemPromptWithMemory()
+                )
+            ) ?: return@launch
+            val newId = created.optString("id")
+            _uiState.update {
+                it.copy(
+                    activeConversationId = newId,
+                    messages = emptyList(),
+                    isGenerating = false,
+                    streamingBuffer = "",
+                    liveGenTokens = 0,
+                    liveTokensPerSec = 0.0
+                )
+            }
+            refreshConversationsSync()
+        }
+    }
+
+    fun switchConversation(convId: String) {
+        if (!ForgeNative.isLoaded || convId == _uiState.value.activeConversationId) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (_uiState.value.isGenerating) {
+                ForgeNative.nativeStopGeneration()
+            }
+            _uiState.update {
+                it.copy(
+                    activeConversationId = convId,
+                    isGenerating = false,
+                    streamingBuffer = "",
+                    liveGenTokens = 0,
+                    liveTokensPerSec = 0.0
+                )
+            }
+            refreshMessagesSync(convId)
+        }
+    }
+
     fun sendChatMessage(text: String) {
         val clean = text.trim()
         if (clean.isEmpty() || !ForgeNative.isLoaded) return
@@ -444,17 +538,22 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                 val created = parseOkDataObject(
                     ForgeNative.nativeCreateConversation(
                         clean.take(36),
-                        _uiState.value.settings.defaultSystemPrompt
+                        buildSystemPromptWithMemory()
                     )
                 ) ?: return@launch
                 convId = created.optString("id")
                 _uiState.update { it.copy(activeConversationId = convId) }
             }
 
+            val genStartMs = System.currentTimeMillis()
+            var tokCount = 0
+
             _uiState.update {
                 it.copy(
                     isGenerating = true,
                     streamingBuffer = "",
+                    liveGenTokens = 0,
+                    liveTokensPerSec = 0.0,
                     messages = it.messages + ChatMessage(id = "tmp-u-${System.currentTimeMillis()}", role = "user", content = clean)
                 )
             }
@@ -464,7 +563,16 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                 clean,
                 object : TokenCallback {
                     override fun onToken(token: String) {
-                        _uiState.update { it.copy(streamingBuffer = it.streamingBuffer + token) }
+                        tokCount += 1
+                        val elapsedSec = ((System.currentTimeMillis() - genStartMs) / 1000.0).coerceAtLeast(0.05)
+                        val tps = tokCount / elapsedSec
+                        _uiState.update {
+                            it.copy(
+                                streamingBuffer = it.streamingBuffer + token,
+                                liveGenTokens = tokCount,
+                                liveTokensPerSec = tps
+                            )
+                        }
                     }
                 }
             )
@@ -473,6 +581,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                 setBanner(obj.optString("error", "Generation failed"), true)
             }
             _uiState.update { it.copy(isGenerating = false, streamingBuffer = "") }
+            refreshConversationsSync()
             refreshMessagesSync(convId)
             refreshDashboardSync()
         }

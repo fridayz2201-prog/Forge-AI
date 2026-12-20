@@ -2,8 +2,11 @@ package com.forgeai.app.ui.screens
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.forgeai.app.core.AppSettings
@@ -14,10 +17,13 @@ import com.forgeai.app.ui.components.ConfirmActionDialog
 fun SettingsScreen(
     state: ForgeUiState,
     onSave: (AppSettings) -> Unit,
+    onAddMemory: (String) -> Unit,
+    onRemoveMemory: (Int) -> Unit,
     onClearHistory: () -> Unit,
     onOpenStorage: () -> Unit
 ) {
     var draft by remember(state.settings) { mutableStateOf(state.settings) }
+    var memoryInput by remember { mutableStateOf("") }
     var showClearConfirm by remember { mutableStateOf(false) }
 
     if (showClearConfirm) {
@@ -109,6 +115,64 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2
             )
+        }
+
+        // Feature #9: Local Offline Memory
+        item {
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Local Offline Memory", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Short facts saved only on your phone and auto-added to new chats.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = memoryInput,
+                            onValueChange = { memoryInput = it },
+                            placeholder = { Text("e.g. Reply in casual English") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                onAddMemory(memoryInput)
+                                memoryInput = ""
+                            },
+                            enabled = memoryInput.isNotBlank()
+                        ) { Text("Add") }
+                    }
+                    state.localMemories.forEachIndexed { idx, fact ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(fact, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                IconButton(
+                                    onClick = { onRemoveMemory(idx) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Remove", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         item {

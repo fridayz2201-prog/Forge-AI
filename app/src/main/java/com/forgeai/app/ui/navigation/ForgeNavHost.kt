@@ -139,6 +139,8 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
                         state = state,
                         onSend = { viewModel.sendChatMessage(it) },
                         onStop = { viewModel.stopGeneration() },
+                        onNewChat = { viewModel.newConversation() },
+                        onSwitchChat = { viewModel.switchConversation(it) },
                         onClearAll = { viewModel.clearAllConversations() },
                         onExport = { viewModel.exportConversation(it) }
                     )
@@ -161,6 +163,8 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
                     SettingsScreen(
                         state = state,
                         onSave = { viewModel.saveSettings(it) },
+                        onAddMemory = { viewModel.addLocalMemory(it) },
+                        onRemoveMemory = { viewModel.removeLocalMemory(it) },
                         onClearHistory = { viewModel.clearAllConversations() },
                         onOpenStorage = { navController.navigate(ForgeRoute.Storage.route) }
                     )
