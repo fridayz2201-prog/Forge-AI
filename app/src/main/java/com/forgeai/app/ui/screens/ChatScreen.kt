@@ -15,6 +15,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.forgeai.app.core.ForgeUiState
 import com.forgeai.app.ui.components.ConfirmActionDialog
@@ -24,6 +31,66 @@ private data class ParsedReply(
     val answer: String,
     val isStillThinking: Boolean = false
 )
+
+
+private val MD_INLINE_REGEX = Regex("(\\*\\*(.+?)\\*\\*|(?<!\\*)\\*([^\\*\\n]+?)\\*(?!\\*)|`([^`\\n]+)`)")
+
+private fun formatMarkdown(raw: String): AnnotatedString {
+    val lines = raw.split("\n")
+    return buildAnnotatedString {
+        lines.forEachIndexed { idx, origLine ->
+            var line = origLine
+            var isHeading = false
+            val trimmed = line.trimStart()
+            if (trimmed.startsWith("### ") || trimmed.startsWith("## ") || trimmed.startsWith("# ")) {
+                line = trimmed.substringAfter(" ")
+                isHeading = true
+            } else if (trimmed.startsWith("* ") || trimmed.startsWith("- ")) {
+                val indent = line.substring(0, line.length - trimmed.length)
+                line = indent + "• " + trimmed.substring(2)
+            }
+
+            if (isHeading) {
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    appendInlineMarkdown(line)
+                }
+            } else {
+                appendInlineMarkdown(line)
+            }
+            if (idx < lines.lastIndex) append("\n")
+        }
+    }
+}
+
+private fun AnnotatedString.Builder.appendInlineMarkdown(line: String) {
+    var cursor = 0
+    for (m in MD_INLINE_REGEX.findAll(line)) {
+        if (m.range.first > cursor) {
+            append(line.substring(cursor, m.range.first))
+        }
+        when {
+            m.groupValues[2].isNotEmpty() -> {
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    append(m.groupValues[2])
+                }
+            }
+            m.groupValues[3].isNotEmpty() -> {
+                withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                    append(m.groupValues[3])
+                }
+            }
+            m.groupValues[4].isNotEmpty() -> {
+                withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) {
+                    append(m.groupValues[4])
+                }
+            }
+        }
+        cursor = m.range.last + 1
+    }
+    if (cursor < line.length) {
+        append(line.substring(cursor))
+    }
+}
 
 private fun parseThinkBlock(raw: String): ParsedReply {
     val startTag = "<think>"
@@ -280,10 +347,19 @@ fun ChatScreen(
                             }
                         }
 
-                        Text(
-                            parsed?.answer ?: msg.content,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
+                        if (isUser) {
+                            Text(
+                                msg.content,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        } else {
+                            val displayText = parsed?.answer ?: msg.content
+                            val formatted = remember(displayText) { formatMarkdown(displayText) }
+                            Text(
+                                formatted,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
 
                         if (msg.tokensGenerated != null && msg.durationMs != null) {
                             val tps = if (msg.durationMs > 0) {
@@ -315,7 +391,7 @@ fun ChatScreen(
                                 style = MaterialTheme.typography.labelSmall
                             )
                             Text(
-                                live.answer.ifEmpty { "..." },
+                                formatMarkdown(live.answer.ifEmpty { "..." }),
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         }
