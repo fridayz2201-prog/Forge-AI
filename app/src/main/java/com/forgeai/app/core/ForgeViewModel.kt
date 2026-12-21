@@ -586,16 +586,15 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             // Auto-capture facts/preferences/topics (< 0.5 ms) + recall top matches (~1-5 ms)
-            val recalled = memoryVault.recallRelevant(clean)
-            val captured = memoryVault.autoCapture(clean)
-            if (captured.isNotEmpty()) {
-                _uiState.update { it.copy(localMemories = memoryVault.listRecent(50)) }
-            }
+                        val recalled = memoryVault.recallRelevant(clean)
             val promptWithMem = if (recalled.isNotEmpty()) {
                 "${ForgeMemoryVault.MEM_TAG_START} ${recalled.joinToString("; ")}${ForgeMemoryVault.MEM_TAG_END} $clean"
             } else {
                 clean
             }
+
+            val streamSb = StringBuilder(512)
+            var lastUiPushMs = 0L
 
             val raw = ForgeNative.nativeGenerateChat(
                 convId,
@@ -603,18 +602,25 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                 object : TokenCallback {
                     override fun onToken(token: String) {
                         tokCount += 1
-                        val elapsedSec = ((System.currentTimeMillis() - genStartMs) / 1000.0).coerceAtLeast(0.05)
-                        val tps = tokCount / elapsedSec
-                        _uiState.update {
-                            it.copy(
-                                streamingBuffer = it.streamingBuffer + token,
-                                liveGenTokens = tokCount,
-                                liveTokensPerSec = tps
-                            )
+                        streamSb.append(token)
+                        val now = System.currentTimeMillis()
+                        if (tokCount == 1 || now - lastUiPushMs >= 60L) {
+                            lastUiPushMs = now
+                            val elapsedSec = ((now - genStartMs) / 1000.0).coerceAtLeast(0.05)
+                            val tps = tokCount / elapsedSec
+                            val snapshot = streamSb.toString()
+                            _uiState.update {
+                                it.copy(
+                                    streamingBuffer = snapshot,
+                                    liveGenTokens = tokCount,
+                                    liveTokensPerSec = tps
+                                )
+                            }
                         }
                     }
                 }
             )
+
             val obj = JSONObject(raw)
             if (!obj.optBoolean("ok")) {
                 setBanner(obj.optString("error", "Generation failed"), true)
@@ -622,7 +628,10 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
             _uiState.update { it.copy(isGenerating = false, streamingBuffer = "") }
             refreshConversationsSync()
             refreshMessagesSync(convId)
-            refreshDashboardSync()
+            refreshDashboardSync()            if (memoryVault.autoCapture(clean).isNotEmpty()) {
+                _uiState.update { it.copy(localMemories = memoryVault.listRecent(50)) }
+            }
+            
         }
     }
 
