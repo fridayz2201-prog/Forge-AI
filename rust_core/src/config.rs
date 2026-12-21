@@ -78,9 +78,9 @@ impl AppSettings {
                 "Temperature must be between 0.0 and 2.0".to_string(),
             ));
         }
-        if self.max_gen_tokens < 16 || self.max_gen_tokens > 4_096 {
+        if self.max_gen_tokens < 16 || self.max_gen_tokens > 16_384 {
             return Err(ForgeError::InvalidInput(
-                "Max generation tokens must be between 16 and 4096".to_string(),
+                "Max generation tokens must be between 16 and 16384".to_string(),
             ));
         }
         if self.download_dir.trim().is_empty()
