@@ -196,6 +196,18 @@ fun SettingsScreen(
                 }
             }
         }
+        item {
+            Text("Max Reply Length (tokens): ${draft.maxGenTokens}")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(192, 512, 1024, 4096, 16384).forEach { maxTok ->
+                    FilterChip(
+                        selected = draft.maxGenTokens == maxTok,
+                        onClick = { draft = draft.copy(maxGenTokens = maxTok) },
+                        label = { Text(if (maxTok == 16384) "16K" else "$maxTok") }
+                    )
+                }
+            }
+        }
 
         item {
             Text("Max Reply Length (tokens): ${draft.maxGenTokens}")
