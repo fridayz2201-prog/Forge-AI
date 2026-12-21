@@ -628,7 +628,8 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
             _uiState.update { it.copy(isGenerating = false, streamingBuffer = "") }
             refreshConversationsSync()
             refreshMessagesSync(convId)
-            refreshDashboardSync()            if (memoryVault.autoCapture(clean).isNotEmpty()) {
+            refreshDashboardSync()         
+            if (memoryVault.autoCapture(clean).isNotEmpty()) {
                 _uiState.update { it.copy(localMemories = memoryVault.listRecent(50)) }
             }
             
