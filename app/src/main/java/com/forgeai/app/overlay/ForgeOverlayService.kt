@@ -97,6 +97,10 @@ class ForgeOverlayService : Service() {
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var voiceEnabled = true
+    private var hudVoiceToggleView: TextView? = null
+    private var spokenUpTo = 0
+    private var lastSpeakFlushMs = 0L
     private var speechRecognizer: SpeechRecognizer? = null
     private var isListening = false
     private var isPushToTalkActive = false
@@ -123,7 +127,7 @@ class ForgeOverlayService : Service() {
     }
 
     private fun buildHudSystemPrompt(): String {
-        val base = "Be concise and helpful. Reply in 1-2 short sentences."
+        val base = "Voice HUD mode: reply in 1 short, direct, useful sentence (max 15-20 words). No markdown, no asterisks, no filler."
         val prefs = getSharedPreferences("forge_local_memory", Context.MODE_PRIVATE)
         val rawJson = prefs.getString("facts_json", "[]") ?: "[]"
         val arr = runCatching { JSONArray(rawJson) }.getOrDefault(JSONArray())
@@ -142,6 +146,8 @@ class ForgeOverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        voiceEnabled = getSharedPreferences("forge_overlay_prefs", Context.MODE_PRIVATE)
+            .getBoolean("voice_enabled", true)
         startForeground(NOTIF_ID, buildNotification())
         tts = TextToSpeech(this) { status ->
             ttsReady = (status == TextToSpeech.SUCCESS)
@@ -464,6 +470,43 @@ class ForgeOverlayService : Service() {
             }
             root.addView(orbContainer, orbParams)
 
+            // Minimal floating Voice On/Off switch in top-right corner
+            val voiceToggle = TextView(this).apply {
+                text = if (voiceEnabled) "Voice: ON" else "Voice: OFF"
+                textSize = 12f
+                setTextColor(
+                    if (voiceEnabled) Color.parseColor("#E6FFFFFF")
+                    else Color.parseColor("#99CBD5E1")
+                )
+                setShadowLayer(8f, 0f, 2f, Color.parseColor("#CC000000"))
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(16).toFloat()
+                    setColor(
+                        if (voiceEnabled) Color.parseColor("#4481D4FA")
+                        else Color.parseColor("#331E293B")
+                    )
+                    setStroke(dp(1), Color.parseColor("#44FFFFFF"))
+                }
+                setOnClickListener {
+                    voiceEnabled = !voiceEnabled
+                    getSharedPreferences("forge_overlay_prefs", Context.MODE_PRIVATE)
+                        .edit().putBoolean("voice_enabled", voiceEnabled).apply()
+                    if (!voiceEnabled) runCatching { tts?.stop() }
+                    updateVoiceToggleVisual()
+                }
+            }
+            val toggleParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = dp(46)
+                marginEnd = dp(18)
+            }
+            root.addView(voiceToggle, toggleParams)
+            hudVoiceToggleView = voiceToggle
+
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -521,6 +564,7 @@ class ForgeOverlayService : Service() {
     private fun dismissHudToBubble() {
         cancelPendingHold()
         stopListening()
+        runCatching { tts?.stop() }
         if (isGenerating && ForgeNative.isLoaded) {
             ForgeNative.nativeStopGeneration()
         }
@@ -539,6 +583,7 @@ class ForgeOverlayService : Service() {
             hudBodyText = null
             orbGlowView = null
             orbCoreView = null
+            hudVoiceToggleView = null
         }
     }
 
@@ -549,9 +594,81 @@ class ForgeOverlayService : Service() {
         }
     }
 
+    private fun updateVoiceToggleVisual() {
+        mainHandler.post {
+            val tv = hudVoiceToggleView ?: return@post
+            tv.text = if (voiceEnabled) "Voice: ON" else "Voice: OFF"
+            tv.setTextColor(
+                if (voiceEnabled) Color.parseColor("#E6FFFFFF")
+                else Color.parseColor("#99CBD5E1")
+            )
+            tv.background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(
+                    if (voiceEnabled) Color.parseColor("#4481D4FA")
+                    else Color.parseColor("#331E293B")
+                )
+                setStroke(dp(1), Color.parseColor("#44FFFFFF"))
+            }
+        }
+    }
+
     private fun speak(text: String) {
-        if (ttsReady && text.isNotBlank()) {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "forge_hud_tts")
+        if (voiceEnabled && ttsReady && text.isNotBlank()) {
+            tts?.speak(cleanForSpeech(text), TextToSpeech.QUEUE_FLUSH, null, "forge_hud_tts")
+        }
+    }
+
+    private fun speakQueued(text: String, flushFirst: Boolean) {
+        if (!voiceEnabled || !ttsReady) return
+        val clean = cleanForSpeech(text)
+        if (clean.isBlank()) return
+        val mode = if (flushFirst) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        tts?.speak(clean, mode, null, "forge_hud_${System.nanoTime()}")
+    }
+
+    private fun cleanForSpeech(raw: String): String {
+        return raw
+            .replace("**", "")
+            .replace("*", "")
+            .replace("`", "")
+            .replace("#", "")
+            .replace("\n", " ")
+            .trim()
+    }
+
+    private fun maybeFlushStreamingSpeech(fullCleanText: String, isFinal: Boolean) {
+        if (!voiceEnabled || !ttsReady) return
+        if (fullCleanText.length <= spokenUpTo) return
+        val pending = fullCleanText.substring(spokenUpTo)
+        val now = System.currentTimeMillis()
+
+        val flushEnd = if (isFinal) {
+            pending.length
+        } else {
+            // Speak on clause/sentence punctuation immediately, or after ~4 words / 450ms
+            val punctIdx = pending.indexOfLast { it == '.' || it == '!' || it == '?' || it == ',' || it == ';' || it == '\n' }
+            if (punctIdx >= 0 && pending.substring(0, punctIdx + 1).trim().isNotEmpty()) {
+                punctIdx + 1
+            } else {
+                val words = pending.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                val lastSpace = pending.lastIndexOf(' ')
+                if (lastSpace > 0 && words.size >= 4 && (now - lastSpeakFlushMs >= 450L || lastSpeakFlushMs == 0L)) {
+                    lastSpace + 1
+                } else {
+                    -1
+                }
+            }
+        }
+
+        if (flushEnd > 0) {
+            val chunk = pending.substring(0, flushEnd).trim()
+            val isFirstChunk = (spokenUpTo == 0)
+            spokenUpTo += flushEnd
+            lastSpeakFlushMs = now
+            if (chunk.isNotEmpty()) {
+                speakQueued(chunk, flushFirst = isFirstChunk)
+            }
         }
     }
 
@@ -690,7 +807,7 @@ class ForgeOverlayService : Service() {
     }
 
     private fun handleSpokenCommand(spoken: String) {
-        var promptForLlm = spoken
+        var promptForLlm = "(Reply in 1 short sentence, max 15 words, direct and useful, no markdown.) $spoken"
         var statusLabel = "Thinking..."
         when (val cmd = ForgeCommandRouter.tryExecute(this, spoken)) {
             is CommandResult.Handled -> {
@@ -751,6 +868,9 @@ class ForgeOverlayService : Service() {
             }
 
             val acc = StringBuilder()
+            spokenUpTo = 0
+            lastSpeakFlushMs = 0L
+            runCatching { tts?.stop() }
             val raw = ForgeNative.nativeGenerateChat(
                 convId,
                 promptForLlm,
@@ -760,6 +880,7 @@ class ForgeOverlayService : Service() {
                         val clean = stripThink(acc.toString())
                         if (clean.isNotEmpty()) {
                             updateHud("", clean)
+                            maybeFlushStreamingSpeech(clean, isFinal = false)
                         }
                     }
                 }
@@ -771,7 +892,7 @@ class ForgeOverlayService : Service() {
             if (ok) {
                 val finalAnswer = stripThink(acc.toString()).ifEmpty { "Done." }
                 updateHud("Hold to talk • Double-tap for hands-free", finalAnswer)
-                speak(finalAnswer.take(220))
+                maybeFlushStreamingSpeech(finalAnswer, isFinal = true)
             } else {
                 val err = runCatching { JSONObject(raw).optString("error") }.getOrDefault("Error")
                 updateHud("Error", err)
