@@ -86,23 +86,28 @@ class ForgeMemoryVault(private val context: Context) {
     private var lastSyncedSignature: String = ""
 
     init {
-        ensureMarkdownFiles()
-        ftsAvailable = dbHelper.checkFtsAvailable()
-        syncFromDiskIfNeeded(force = false)
+        runCatching {
+            ensureMarkdownFiles()
+            ftsAvailable = dbHelper.checkFtsAvailable()
+            syncFromDiskIfNeeded(force = false)
+        }
     }
 
     private fun resolveVaultDir(): File {
-        val docs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-        if (docs != null) {
-            val candidate = File(docs, "ForgeAI/memories")
-            if (runCatching { candidate.mkdirs() || candidate.exists() }.getOrDefault(false) &&
-                candidate.canWrite()
-            ) {
-                return candidate
+        runCatching {
+            val docs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+            if (docs != null) {
+                val candidate = File(docs, "ForgeAI/memories")
+                if ((candidate.mkdirs() || candidate.exists()) && candidate.canWrite()) {
+                    val probe = File(candidate, ".write_test")
+                    probe.writeText("ok")
+                    probe.delete()
+                    return candidate
+                }
             }
         }
         val fallback = File(context.getExternalFilesDir(null) ?: context.filesDir, "memories")
-        fallback.mkdirs()
+        runCatching { fallback.mkdirs() }
         return fallback
     }
 
@@ -317,7 +322,7 @@ class ForgeMemoryVault(private val context: Context) {
             for ((cat, name) in CATEGORY_FILES) {
                 val f = File(vaultDir, name)
                 if (!f.exists()) continue
-                f.forEachLine { line ->
+                runCatching { f.forEachLine { line ->
                     val trimmed = line.trim()
                     if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEachLine
                     val clean = normalize(trimmed)
@@ -326,7 +331,7 @@ class ForgeMemoryVault(private val context: Context) {
                     if (seen.add(normKey)) {
                         insertIntoDb(db, cat, clean, normKey, currentDate())
                     }
-                }
+                } }
             }
             db.setTransactionSuccessful()
             lastSyncedSignature = computeDiskSignature()

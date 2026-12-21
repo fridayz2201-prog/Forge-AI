@@ -23,11 +23,23 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
 
     private val memPrefs by lazy {
         getApplication<Application>().getSharedPreferences("forge_local_memory", Context.MODE_PRIVATE)
-    private val memoryVault by lazy { ForgeMemoryVault(getApplication()) }
     }
+    private val memoryVault by lazy { ForgeMemoryVault(getApplication()) }
 
     init {
-        loadLocalMemories()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { loadLocalMemories() }
+            runCatching {
+                val crashFile = File(getApplication<Application>().filesDir, "last_crash.txt")
+                if (crashFile.exists()) {
+                    val firstLine = crashFile.readText().lineSequence()
+                        .firstOrNull { it.contains("Exception") || it.contains("Error") }
+                        ?: crashFile.readText().take(160)
+                    crashFile.delete()
+                    setBanner("Last crash: ${firstLine.trim().take(180)}", true)
+                }
+            }
+        }
         if (!ForgeNative.isLoaded) {
             setBanner("Native core not loaded: ${ForgeNative.loadError ?: "build libforge_core.so"}", true)
         } else {
@@ -457,7 +469,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun buildSystemPromptWithMemory(): String {
         val base = _uiState.value.settings.defaultSystemPrompt.trim()
-        val summary = memoryVault.buildCoreSystemSummary()
+        val summary = runCatching { memoryVault.buildCoreSystemSummary() }.getOrDefault("")
         if (summary.isEmpty()) return base
         return if (base.isEmpty()) "Remember about the user:\n$summary"
         else "$base\n\nRemember about the user:\n$summary"
@@ -542,6 +554,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
         val clean = text.trim()
         if (clean.isEmpty() || !ForgeNative.isLoaded) return
         viewModelScope.launch(Dispatchers.IO) {
+          try {
             var convId = _uiState.value.activeConversationId
             if (convId == null) {
                 val created = parseOkDataObject(
@@ -585,17 +598,17 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
 
-            // Auto-capture facts/preferences/topics (< 0.5 ms) + recall top matches (~1-5 ms)
-            val recalled = memoryVault.recallRelevant(clean)
-            val captured = memoryVault.autoCapture(clean)
-            if (captured.isNotEmpty()) {
-                _uiState.update { it.copy(localMemories = memoryVault.listRecent(50)) }
-            }
+            // Recall top matching memories (~1-5 ms); auto-capture runs AFTER generation so TTFT stays instant
+            val recalled = runCatching { memoryVault.recallRelevant(clean) }.getOrDefault(emptyList())
             val promptWithMem = if (recalled.isNotEmpty()) {
                 "${ForgeMemoryVault.MEM_TAG_START} ${recalled.joinToString("; ")}${ForgeMemoryVault.MEM_TAG_END} $clean"
             } else {
                 clean
             }
+
+            // O(N) StringBuilder + 60ms UI throttle so Compose doesn't fight llama.cpp for Cortex-A76 CPU time
+            val streamSb = StringBuilder(512)
+            var lastUiPushMs = 0L
 
             val raw = ForgeNative.nativeGenerateChat(
                 convId,
@@ -603,14 +616,20 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                 object : TokenCallback {
                     override fun onToken(token: String) {
                         tokCount += 1
-                        val elapsedSec = ((System.currentTimeMillis() - genStartMs) / 1000.0).coerceAtLeast(0.05)
-                        val tps = tokCount / elapsedSec
-                        _uiState.update {
-                            it.copy(
-                                streamingBuffer = it.streamingBuffer + token,
-                                liveGenTokens = tokCount,
-                                liveTokensPerSec = tps
-                            )
+                        streamSb.append(token)
+                        val now = System.currentTimeMillis()
+                        if (tokCount == 1 || now - lastUiPushMs >= 60L) {
+                            lastUiPushMs = now
+                            val elapsedSec = ((now - genStartMs) / 1000.0).coerceAtLeast(0.05)
+                            val tps = tokCount / elapsedSec
+                            val snapshot = streamSb.toString()
+                            _uiState.update {
+                                it.copy(
+                                    streamingBuffer = snapshot,
+                                    liveGenTokens = tokCount,
+                                    liveTokensPerSec = tps
+                                )
+                            }
                         }
                     }
                 }
@@ -623,6 +642,22 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
             refreshConversationsSync()
             refreshMessagesSync(convId)
             refreshDashboardSync()
+            // Save new user facts/preferences in the background after reply finishes
+            runCatching {
+                if (memoryVault.autoCapture(clean).isNotEmpty()) {
+                    _uiState.update { it.copy(localMemories = memoryVault.listRecent(50)) }
+                }
+            }
+          } catch (t: Throwable) {
+            runCatching {
+                val sw = java.io.StringWriter()
+                t.printStackTrace(java.io.PrintWriter(sw))
+                File(getApplication<Application>().filesDir, "last_crash.txt")
+                    .writeText(sw.toString().take(4000))
+            }
+            _uiState.update { it.copy(isGenerating = false, streamingBuffer = "") }
+            setBanner("Chat error: ${t.javaClass.simpleName}: ${t.message ?: "unknown"}", true)
+          }
         }
     }
 

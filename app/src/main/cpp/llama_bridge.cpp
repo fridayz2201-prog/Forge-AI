@@ -130,6 +130,8 @@ extern "C" void* forge_llama_load_model(
     cparams.n_ubatch = 256;
     cparams.n_threads = n_threads > 0 ? n_threads : 4;
     cparams.n_threads_batch = cparams.n_threads;
+    // Use AUTO Flash Attention & default KV types (Qwen3.5 hybrid GDN aborts on forced FA + Q8_0 KV)
+    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
 
     llama_context* ctx = llama_init_from_model(model, cparams);
     if (!ctx) {
@@ -240,7 +242,9 @@ extern "C" int forge_llama_generate(
         }
     }
     if (!reused) {
-        llama_memory_clear(mem, true);
+        if (mem) {
+            llama_memory_clear(mem, true);
+        }
         common = 0;
     }
 
