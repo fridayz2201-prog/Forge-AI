@@ -26,8 +26,12 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
     }
     private val memoryVault by lazy { ForgeMemoryVault(getApplication()) }
 
-    init {
-        loadLocalMemories()
+        init {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { loadLocalMemories() }
+        }
+
+
         if (!ForgeNative.isLoaded) {
             setBanner("Native core not loaded: ${ForgeNative.loadError ?: "build libforge_core.so"}", true)
         } else {
