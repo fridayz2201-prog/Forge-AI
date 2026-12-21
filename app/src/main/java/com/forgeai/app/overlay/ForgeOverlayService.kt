@@ -1,5 +1,8 @@
 package com.forgeai.app.overlay
 
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,7 +12,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
@@ -27,7 +29,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.forgeai.app.MainActivity
@@ -38,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.abs
@@ -51,6 +54,9 @@ class ForgeOverlayService : Service() {
 
         private const val CHANNEL_ID = "forge_hud_channel"
         private const val NOTIF_ID = 7320
+
+        private const val DOUBLE_TAP_MS = 320L
+        private const val HOLD_THRESHOLD_MS = 220L
 
         fun startBubble(ctx: Context) {
             val i = Intent(ctx, ForgeOverlayService::class.java).apply { action = ACTION_START_BUBBLE }
@@ -83,13 +89,22 @@ class ForgeOverlayService : Service() {
     private var hudView: View? = null
     private var hudStatusText: TextView? = null
     private var hudBodyText: TextView? = null
+    private var orbGlowView: View? = null
+    private var orbCoreView: View? = null
+    private var orbPulseAnimator: ObjectAnimator? = null
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var speechRecognizer: SpeechRecognizer? = null
+    private var isListening = false
+    private var isPushToTalkActive = false
+    private var isContinuousMode = false
     private var isGenerating = false
     private var overlayConvId: String? = null
-    private val idleUnloadDelayMs = 5 * 60 * 1000L // 5 min idle -> unload GGUF to keep background RAM light
+    private var lastOrbTapUpMs = 0L
+    private var holdStartRunnable: Runnable? = null
+
+    private val idleUnloadDelayMs = 5 * 60 * 1000L
     private val idleUnloadRunnable = Runnable {
         if (!isGenerating && ForgeNative.isLoaded) {
             serviceScope.launch {
@@ -108,7 +123,7 @@ class ForgeOverlayService : Service() {
         val base = "Be concise and helpful. Reply in 1-2 short sentences."
         val prefs = getSharedPreferences("forge_local_memory", Context.MODE_PRIVATE)
         val rawJson = prefs.getString("facts_json", "[]") ?: "[]"
-        val arr = runCatching { org.json.JSONArray(rawJson) }.getOrDefault(org.json.JSONArray())
+        val arr = runCatching { JSONArray(rawJson) }.getOrDefault(JSONArray())
         val facts = buildList {
             for (i in 0 until arr.length()) {
                 val f = arr.optString(i).trim()
@@ -196,7 +211,7 @@ class ForgeOverlayService : Service() {
         return builder
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("FORGE HUD Ready")
-            .setContentText("Tap here or the floating F bubble to speak.")
+            .setContentText("Tap the edge bubble to talk.")
             .setContentIntent(wakePi)
             .setOngoing(true)
             .addAction(
@@ -207,59 +222,55 @@ class ForgeOverlayService : Service() {
             .build()
     }
 
+    /**
+     * Hidden state: a light-blue 20%-opacity circle with NO letter,
+     * tucked halfway off the right screen edge so only half is visible.
+     */
     private fun showBubble() {
         removeHud()
         if (bubbleView != null) return
 
-        val bubble = TextView(this).apply {
-            text = "F"
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
+        val size = dp(56)
+        val bubble = View(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#E62563EB"))
-                setStroke(dp(2), Color.parseColor("#AA93C5FD"))
+                setColor(Color.parseColor("#3381D4FA")) // light blue, 20% opacity
+                setStroke(dp(1), Color.parseColor("#33B3E5FC"))
             }
-            elevation = dp(6).toFloat()
         }
 
         val params = WindowManager.LayoutParams(
-            dp(52),
-            dp(52),
+            size,
+            size,
             overlayType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.END
-            x = dp(12)
-            y = dp(220)
+            x = -(size / 2) // Hide half the circle off the right edge
+            y = dp(240)
         }
 
-        var startX = 0
         var startY = 0
-        var touchX = 0f
         var touchY = 0f
         var moved = false
 
         bubble.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    startX = params.x
                     startY = params.y
-                    touchX = event.rawX
                     touchY = event.rawY
                     moved = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (touchX - event.rawX).toInt()
                     val dy = (event.rawY - touchY).toInt()
-                    if (abs(dx) > dp(6) || abs(dy) > dp(6)) moved = true
-                    params.x = startX + dx
-                    params.y = startY + dy
-                    windowManager.updateViewLayout(bubble, params)
+                    if (abs(dy) > dp(6)) {
+                        moved = true
+                        params.y = startY + dy
+                        runCatching { windowManager.updateViewLayout(bubble, params) }
+                    }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
@@ -281,99 +292,213 @@ class ForgeOverlayService : Service() {
         }
     }
 
+    /**
+     * Expanded state:
+     * - Plain floating text (no card bubble, no header, no X button)
+     * - Tap anywhere outside the glowing white orb to dismiss back into the half-circle
+     * - Glowing white orb in lower-middle: Hold = Push-to-Talk, Double-tap = Continuous listen
+     */
     private fun showHudAndGreet() {
         mainHandler.removeCallbacks(idleUnloadRunnable)
         removeBubble()
-        if (hudView == null) {
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(12), dp(16), dp(14))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(20).toFloat()
-                    setColor(Color.parseColor("#EB0F172A"))
-                    setStroke(dp(1), Color.parseColor("#6660A5FA"))
-                }
-                elevation = dp(12).toFloat()
-            }
 
-            // Header with FORGE title and X dismiss button
-            val header = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val title = TextView(this).apply {
-                text = "FORGE"
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.parseColor("#93C5FD"))
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val closeBtn = TextView(this).apply {
-                text = "✕"
-                textSize = 18f
-                setTextColor(Color.parseColor("#CBD5E1"))
-                setPadding(dp(10), dp(2), dp(4), dp(2))
+        if (hudView == null) {
+            val root = FrameLayout(this).apply {
+                setBackgroundColor(Color.TRANSPARENT)
+                isClickable = true
                 setOnClickListener { dismissHudToBubble() }
             }
-            header.addView(title)
-            header.addView(closeBtn)
+
+            // Floating text block — NO background card, NO "FORGE" header, NO X button
+            val textStack = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(28), 0, dp(28), 0)
+            }
 
             val status = TextView(this).apply {
-                text = "Ready"
-                textSize = 11f
-                setTextColor(Color.parseColor("#94A3B8"))
-                setPadding(0, dp(2), 0, dp(6))
+                text = "Hold to talk • Double-tap for hands-free"
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor("#CCF1F5F9"))
+                setShadowLayer(8f, 0f, 2f, Color.parseColor("#CC000000"))
+                setPadding(0, 0, 0, dp(8))
             }
 
             val body = TextView(this).apply {
-                text = "Yes sir?"
-                textSize = 17f
+                text = ""
+                textSize = 19f
+                gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
-                maxLines = 10
-                isVerticalScrollBarEnabled = true
+                setShadowLayer(12f, 0f, 2f, Color.parseColor("#E6000000"))
+                maxLines = 12
+                isVerticalScrollBarEnabled = false
                 movementMethod = ScrollingMovementMethod()
-                setPadding(0, dp(2), 0, dp(10))
             }
 
-            val actions = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END
-            }
-            val listenBtn = Button(this).apply {
-                text = "Listen"
-                isAllCaps = false
-                setOnClickListener { startListening() }
-            }
-            actions.addView(listenBtn)
+            textStack.addView(status)
+            textStack.addView(body)
 
-            card.addView(header)
-            card.addView(status)
-            card.addView(body)
-            card.addView(actions)
+            val textParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                bottomMargin = dp(200)
+            }
+            root.addView(textStack, textParams)
 
-            val width = (resources.displayMetrics.widthPixels * 0.86).toInt()
+            // Glowing white floating mic orb in lower-middle screen
+            val orbContainerSize = dp(128)
+            val orbContainer = FrameLayout(this).apply {
+                isClickable = true
+            }
+
+            val glow = View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    gradientType = GradientDrawable.RADIAL_GRADIENT
+                    gradientRadius = dp(64).toFloat()
+                    colors = intArrayOf(
+                        Color.parseColor("#B3FFFFFF"),
+                        Color.parseColor("#44FFFFFF"),
+                        Color.parseColor("#00FFFFFF")
+                    )
+                }
+                alpha = 0.75f
+            }
+            val glowParams = FrameLayout.LayoutParams(
+                orbContainerSize, orbContainerSize, Gravity.CENTER
+            )
+
+            val coreSize = dp(58)
+            val core = View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#F5FFFFFF"))
+                }
+                elevation = dp(10).toFloat()
+            }
+            val coreParams = FrameLayout.LayoutParams(
+                coreSize, coreSize, Gravity.CENTER
+            )
+
+            orbContainer.addView(glow, glowParams)
+            orbContainer.addView(core, coreParams)
+
+            // Hold = Push-to-Talk | Double-tap = Continuous hands-free listen
+            orbContainer.setOnTouchListener { _, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        val now = System.currentTimeMillis()
+                        if (now - lastOrbTapUpMs <= DOUBLE_TAP_MS) {
+                            // Double-tap -> continuous listening until finished speaking
+                            cancelPendingHold()
+                            lastOrbTapUpMs = 0L
+                            isContinuousMode = true
+                            isPushToTalkActive = false
+                            startListening(continuous = true)
+                        } else {
+                            // Schedule Push-to-Talk if user keeps holding past threshold
+                            cancelPendingHold()
+                            val r = Runnable {
+                                isPushToTalkActive = true
+                                isContinuousMode = false
+                                startListening(continuous = false)
+                            }
+                            holdStartRunnable = r
+                            mainHandler.postDelayed(r, HOLD_THRESHOLD_MS)
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        val wasHoldPending = holdStartRunnable != null
+                        cancelPendingHold()
+                        if (isPushToTalkActive) {
+                            // Released Push-to-Talk -> finalize speech immediately
+                            isPushToTalkActive = false
+                            finishListeningForResult()
+                        } else if (wasHoldPending) {
+                            // Short tap
+                            if (isListening && isContinuousMode) {
+                                isContinuousMode = false
+                                stopListening()
+                                updateHud("Hold to talk • Double-tap for hands-free", hudBodyText?.text?.toString().orEmpty())
+                            } else {
+                                lastOrbTapUpMs = System.currentTimeMillis()
+                            }
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            val orbParams = FrameLayout.LayoutParams(
+                orbContainerSize,
+                orbContainerSize,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                bottomMargin = dp(52)
+            }
+            root.addView(orbContainer, orbParams)
+
             val params = WindowManager.LayoutParams(
-                width,
-                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
                 overlayType(),
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
             ).apply {
-                gravity = Gravity.CENTER
+                gravity = Gravity.TOP or Gravity.START
             }
 
-            windowManager.addView(card, params)
-            hudView = card
+            windowManager.addView(root, params)
+            hudView = root
             hudStatusText = status
             hudBodyText = body
+            orbGlowView = glow
+            orbCoreView = core
         }
 
-        updateHud("Listening shortly...", "Yes sir?")
+        updateHud("Hold to talk • Double-tap for hands-free", "Yes sir?")
+        setOrbListeningVisual(false)
         speak("Yes sir?")
-        mainHandler.postDelayed({ startListening() }, 650)
+    }
+
+    private fun cancelPendingHold() {
+        holdStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        holdStartRunnable = null
+    }
+
+    private fun setOrbListeningVisual(active: Boolean) {
+        mainHandler.post {
+            val glow = orbGlowView ?: return@post
+            orbPulseAnimator?.cancel()
+            orbPulseAnimator = null
+
+            if (active) {
+                glow.alpha = 1f
+                val sx = PropertyValuesHolder.ofFloat(View.SCALE_X, 0.92f, 1.25f)
+                val sy = PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.92f, 1.25f)
+                val al = PropertyValuesHolder.ofFloat(View.ALPHA, 0.7f, 1f)
+                orbPulseAnimator = ObjectAnimator.ofPropertyValuesHolder(glow, sx, sy, al).apply {
+                    duration = 700L
+                    repeatMode = ValueAnimator.REVERSE
+                    repeatCount = ValueAnimator.INFINITE
+                    start()
+                }
+            } else {
+                glow.scaleX = 1f
+                glow.scaleY = 1f
+                glow.alpha = 0.75f
+            }
+        }
     }
 
     private fun dismissHudToBubble() {
+        cancelPendingHold()
         stopListening()
         if (isGenerating && ForgeNative.isLoaded) {
             ForgeNative.nativeStopGeneration()
@@ -383,11 +508,16 @@ class ForgeOverlayService : Service() {
     }
 
     private fun removeHud() {
+        cancelPendingHold()
+        orbPulseAnimator?.cancel()
+        orbPulseAnimator = null
         hudView?.let {
             runCatching { windowManager.removeView(it) }
             hudView = null
             hudStatusText = null
             hudBodyText = null
+            orbGlowView = null
+            orbCoreView = null
         }
     }
 
@@ -404,35 +534,51 @@ class ForgeOverlayService : Service() {
         }
     }
 
-    private fun startListening() {
+    private fun startListening(continuous: Boolean) {
         stopListening()
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            updateHud("Error", "Speech recognition not available on this device.")
+            updateHud("Error", "Speech recognition unavailable.")
             return
         }
 
         val sr = SpeechRecognizer.createSpeechRecognizer(this)
         speechRecognizer = sr
+        isListening = true
+        setOrbListeningVisual(true)
+        updateHud(
+            if (continuous) "Listening (hands-free)..." else "Listening (release to send)...",
+            ""
+        )
+
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                updateHud("Listening...", "Yes sir?")
+                setOrbListeningVisual(true)
             }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {
-                updateHud("Processing...", "...")
+                setOrbListeningVisual(false)
+                updateHud("Processing...", hudBodyText?.text?.toString().orEmpty())
             }
             override fun onError(error: Int) {
-                updateHud("Tap Listen to retry", "Didn't catch that.")
+                isListening = false
+                isContinuousMode = false
+                isPushToTalkActive = false
+                setOrbListeningVisual(false)
+                updateHud("Hold to talk • Double-tap for hands-free", "Didn't catch that.")
             }
             override fun onResults(results: Bundle?) {
+                isListening = false
+                isContinuousMode = false
+                isPushToTalkActive = false
+                setOrbListeningVisual(false)
                 val spoken = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
                     ?.trim()
                 if (spoken.isNullOrEmpty()) {
-                    updateHud("Tap Listen to retry", "Didn't catch that.")
+                    updateHud("Hold to talk • Double-tap for hands-free", "Didn't catch that.")
                     return
                 }
                 handleSpokenCommand(spoken)
@@ -442,7 +588,10 @@ class ForgeOverlayService : Service() {
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
                 if (!partial.isNullOrBlank()) {
-                    updateHud("Listening...", partial)
+                    updateHud(
+                        if (isContinuousMode) "Listening (hands-free)..." else "Listening...",
+                        partial
+                    )
                 }
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -452,25 +601,42 @@ class ForgeOverlayService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+            if (continuous) {
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MS, 2500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MS, 2000L)
+            }
         }
         sr.startListening(intent)
     }
 
-    private fun stopListening() {
+    /** Stops recording cleanly so Android delivers onResults for Push-to-Talk. */
+    private fun finishListeningForResult() {
+        isListening = false
+        setOrbListeningVisual(false)
         speechRecognizer?.let {
             runCatching { it.stopListening() }
+        }
+        updateHud("Processing...", hudBodyText?.text?.toString().orEmpty())
+    }
+
+    private fun stopListening() {
+        isListening = false
+        isContinuousMode = false
+        isPushToTalkActive = false
+        setOrbListeningVisual(false)
+        speechRecognizer?.let {
+            runCatching { it.cancel() }
             runCatching { it.destroy() }
             speechRecognizer = null
         }
     }
 
     private fun handleSpokenCommand(spoken: String) {
-        // 1. Instant offline phone command (19 commands)
         var promptForLlm = spoken
         var statusLabel = "Thinking..."
         when (val cmd = ForgeCommandRouter.tryExecute(this, spoken)) {
             is CommandResult.Handled -> {
-                updateHud("Done • tap Listen for more", cmd.message)
+                updateHud("Hold to talk • Double-tap for hands-free", cmd.message)
                 if (cmd.speak) speak(cmd.message.take(220))
                 return
             }
@@ -481,17 +647,15 @@ class ForgeOverlayService : Service() {
             is CommandResult.None -> Unit
         }
 
-        // 2. Otherwise answer using the local Qwen LLM in the background
         if (!ForgeNative.isLoaded) {
             updateHud("Error", "Native AI core not loaded.")
             return
         }
 
         isGenerating = true
-        updateHud(statusLabel, "You: $spoken")
+        updateHud(statusLabel, spoken)
 
         serviceScope.launch {
-            // Auto-reload last used model if not currently loaded
             val dashRaw = ForgeNative.nativeGetDashboard()
             val loadedId = runCatching {
                 JSONObject(dashRaw).optJSONObject("data")?.optString("loaded_model_id")
@@ -537,7 +701,7 @@ class ForgeOverlayService : Service() {
                         acc.append(token)
                         val clean = stripThink(acc.toString())
                         if (clean.isNotEmpty()) {
-                            updateHud("FORGE", clean)
+                            updateHud("", clean)
                         }
                     }
                 }
@@ -548,7 +712,7 @@ class ForgeOverlayService : Service() {
             val ok = runCatching { JSONObject(raw).optBoolean("ok") }.getOrDefault(false)
             if (ok) {
                 val finalAnswer = stripThink(acc.toString()).ifEmpty { "Done." }
-                updateHud("Done • tap Listen for more", finalAnswer)
+                updateHud("Hold to talk • Double-tap for hands-free", finalAnswer)
                 speak(finalAnswer.take(220))
             } else {
                 val err = runCatching { JSONObject(raw).optString("error") }.getOrDefault("Error")
