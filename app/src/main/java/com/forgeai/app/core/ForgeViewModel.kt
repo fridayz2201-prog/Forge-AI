@@ -21,10 +21,10 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
     private val _uiState = MutableStateFlow(ForgeUiState())
     val uiState: StateFlow<ForgeUiState> = _uiState.asStateFlow()
 
-    private val memPrefs by lazy {
+        private val memPrefs by lazy {
         getApplication<Application>().getSharedPreferences("forge_local_memory", Context.MODE_PRIVATE)
-    private val memoryVault by lazy { ForgeMemoryVault(getApplication()) }
     }
+    private val memoryVault by lazy { ForgeMemoryVault(getApplication()) }
 
     init {
         loadLocalMemories()
