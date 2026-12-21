@@ -10,6 +10,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -102,6 +104,7 @@ class ForgeOverlayService : Service() {
     private var isGenerating = false
     private var overlayConvId: String? = null
     private var lastOrbTapUpMs = 0L
+    private var lastBubbleY = -1
     private var holdStartRunnable: Runnable? = null
 
     private val idleUnloadDelayMs = 5 * 60 * 1000L
@@ -249,7 +252,12 @@ class ForgeOverlayService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.END
             x = -(size / 2) // Hide half the circle off the right edge
-            y = dp(240)
+            y = if (lastBubbleY >= 0) lastBubbleY else {
+                val saved = getSharedPreferences("forge_overlay_prefs", Context.MODE_PRIVATE)
+                    .getInt("bubble_y", dp(240))
+                lastBubbleY = saved
+                saved
+            }
         }
 
         var startY = 0
@@ -268,13 +276,20 @@ class ForgeOverlayService : Service() {
                     val dy = (event.rawY - touchY).toInt()
                     if (abs(dy) > dp(6)) {
                         moved = true
-                        params.y = startY + dy
+                        val maxY = (resources.displayMetrics.heightPixels - dp(120)).coerceAtLeast(dp(120))
+                        params.y = (startY + dy).coerceIn(dp(64), maxY)
+                        lastBubbleY = params.y
                         runCatching { windowManager.updateViewLayout(bubble, params) }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) showHudAndGreet()
+                    if (moved) {
+                        getSharedPreferences("forge_overlay_prefs", Context.MODE_PRIVATE)
+                            .edit().putInt("bubble_y", params.y).apply()
+                    } else {
+                        showHudAndGreet()
+                    }
                     true
                 }
                 else -> false
@@ -339,12 +354,18 @@ class ForgeOverlayService : Service() {
             textStack.addView(status)
             textStack.addView(body)
 
+            val screenH = resources.displayMetrics.heightPixels
+            val anchorY = if (lastBubbleY >= 0) lastBubbleY else {
+                getSharedPreferences("forge_overlay_prefs", Context.MODE_PRIVATE)
+                    .getInt("bubble_y", dp(240))
+            }
+            val safeTop = anchorY.coerceIn(dp(72), (screenH - dp(280)).coerceAtLeast(dp(120)))
             val textParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
             ).apply {
-                bottomMargin = dp(200)
+                topMargin = safeTop
             }
             root.addView(textStack, textParams)
 
@@ -534,40 +555,71 @@ class ForgeOverlayService : Service() {
         }
     }
 
+    private fun speechErrorText(code: Int): String = when (code) {
+        SpeechRecognizer.ERROR_AUDIO -> "Mic audio error — try again"
+        SpeechRecognizer.ERROR_CLIENT -> "Speech client busy — try again"
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Allow Microphone permission for FORGE AI"
+        SpeechRecognizer.ERROR_NETWORK -> "No network for voice recognition"
+        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Voice network timeout"
+        SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch any words — speak closer"
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Voice service busy — wait a moment"
+        SpeechRecognizer.ERROR_SERVER -> "Voice server error"
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech heard — try again"
+        else -> "Voice error ($code)"
+    }
+
     private fun startListening(continuous: Boolean) {
+        // Stop TTS immediately so the speaker doesn't block the microphone
+        runCatching { tts?.stop() }
         stopListening()
+
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            updateHud("Permission needed", "Allow Microphone permission in Android App Settings.")
+            return
+        }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            updateHud("Error", "Speech recognition unavailable.")
+            updateHud("Error", "Speech recognition unavailable on this device.")
             return
         }
 
-        val sr = SpeechRecognizer.createSpeechRecognizer(this)
-        speechRecognizer = sr
-        isListening = true
-        setOrbListeningVisual(true)
-        updateHud(
-            if (continuous) "Listening (hands-free)..." else "Listening (release to send)...",
-            ""
-        )
+        mainHandler.post {
+            val sr = runCatching { SpeechRecognizer.createSpeechRecognizer(this) }.getOrNull()
+            if (sr == null) {
+                updateHud("Error", "Could not start SpeechRecognizer.")
+                return@post
+            }
+            speechRecognizer = sr
+            isListening = true
+            isContinuousMode = continuous
+            isPushToTalkActive = !continuous
+            setOrbListeningVisual(true)
+            updateHud(
+                if (continuous) "Listening (hands-free)..." else "Listening (release to send)...",
+                ""
+            )
 
-        sr.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                setOrbListeningVisual(true)
-            }
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {
-                setOrbListeningVisual(false)
-                updateHud("Processing...", hudBodyText?.text?.toString().orEmpty())
-            }
-            override fun onError(error: Int) {
-                isListening = false
-                isContinuousMode = false
-                isPushToTalkActive = false
-                setOrbListeningVisual(false)
-                updateHud("Hold to talk • Double-tap for hands-free", "Didn't catch that.")
-            }
+            sr.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    setOrbListeningVisual(true)
+                    updateHud(
+                        if (isContinuousMode) "Speak now (hands-free)..." else "Speak now...",
+                        ""
+                    )
+                }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {
+                    setOrbListeningVisual(false)
+                    updateHud("Processing...", hudBodyText?.text?.toString().orEmpty())
+                }
+                override fun onError(error: Int) {
+                    isListening = false
+                    isContinuousMode = false
+                    isPushToTalkActive = false
+                    setOrbListeningVisual(false)
+                    updateHud("Hold to talk • Double-tap for hands-free", speechErrorText(error))
+                }
             override fun onResults(results: Bundle?) {
                 isListening = false
                 isContinuousMode = false
@@ -597,26 +649,32 @@ class ForgeOverlayService : Service() {
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
 
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-            if (continuous) {
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                if (continuous) {
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+                }
+            }
+            runCatching { sr.startListening(intent) }.onFailure {
+                isListening = false
+                setOrbListeningVisual(false)
+                updateHud("Error", "Could not open mic: ${it.message ?: "unknown"}")
             }
         }
-        sr.startListening(intent)
     }
 
     /** Stops recording cleanly so Android delivers onResults for Push-to-Talk. */
     private fun finishListeningForResult() {
         isListening = false
         setOrbListeningVisual(false)
-        speechRecognizer?.let {
-            runCatching { it.stopListening() }
-        }
         updateHud("Processing...", hudBodyText?.text?.toString().orEmpty())
+        val sr = speechRecognizer ?: return
+        mainHandler.postDelayed({
+            runCatching { sr.stopListening() }
+        }, 250L)
     }
 
     private fun stopListening() {
