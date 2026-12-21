@@ -813,6 +813,9 @@ class ForgeOverlayService : Service() {
             is CommandResult.Handled -> {
                 updateHud("Hold to talk • Double-tap for hands-free", cmd.message)
                 if (cmd.speak) speak(cmd.message.take(220))
+                if (cmd.dismissHud) {
+                    mainHandler.postDelayed({ dismissHudToBubble() }, 450L)
+                }
                 return
             }
             is CommandResult.PromptRewrite -> {

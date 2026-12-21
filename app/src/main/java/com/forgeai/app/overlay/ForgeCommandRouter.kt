@@ -9,6 +9,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.provider.AlarmClock
+import android.provider.Browser
 import android.provider.CalendarContract
 import android.provider.Settings
 import android.view.KeyEvent
@@ -18,7 +19,7 @@ import java.util.Date
 import java.util.Locale
 
 sealed class CommandResult {
-    data class Handled(val message: String, val speak: Boolean = true) : CommandResult()
+    data class Handled(val message: String, val speak: Boolean = true, val dismissHud: Boolean = false) : CommandResult()
     data class PromptRewrite(val promptForLlm: String, val statusLabel: String) : CommandResult()
     data object None : CommandResult()
 }
@@ -207,21 +208,39 @@ object ForgeCommandRouter {
             }
         }
 
-        // ---- 14. Search YouTube / Google (#14) ----
-        if (lower.startsWith("search youtube for ") || lower.startsWith("youtube ")) {
-            val q = text.replaceFirst(Regex("(?i)^(search youtube for|youtube)\\s+"), "").trim()
-            if (q.isNotEmpty()) {
-                val enc = URLEncoder.encode(q, "UTF-8")
-                val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$enc"))
-                return openSafe(ctx, i, "Searching YouTube for $q.")
+        // ---- 14. Open YouTube & Web Search directly in Brave ----
+        if (lower in listOf(
+                "open youtube on brave", "open youtube in brave",
+                "youtube on brave", "youtube in brave", "open youtube"
+            )
+        ) {
+            return openInBrave(ctx, "https://m.youtube.com", "Opening YouTube in Brave.")
+        }
+        val playYtRegex = Regex("(?i)^(?:open\\s+youtube\\s+(?:and\\s+)?play|play\\s+on\\s+youtube|play|search\\s+youtube\\s+for|youtube\\s+search|youtube)\\s+(.+?)(?:\\s+(?:on|in)\\s+(?:youtube|brave))*$")
+        if (lower != "play" && lower != "play music" && lower != "play song") {
+            playYtRegex.find(text)?.let { m ->
+                val q = m.groupValues[1].trim().trim('"', '\'')
+                if (q.isNotEmpty()) {
+                    val enc = URLEncoder.encode(q, "UTF-8")
+                    return openInBrave(
+                        ctx,
+                        "https://m.youtube.com/results?search_query=$enc",
+                        "Opening YouTube for $q in Brave."
+                    )
+                }
             }
         }
-        if (lower.startsWith("search ") || lower.startsWith("google ")) {
-            val q = text.replaceFirst(Regex("(?i)^(search|google)\\s+(for\\s+)?"), "").trim()
+        if (lower.startsWith("search ") || lower.startsWith("google ") || lower.startsWith("brave ")) {
+            val q = text.replaceFirst(Regex("(?i)^(search|google|brave)\\s+(for\\s+)?"), "")
+                .replaceFirst(Regex("(?i)\\s+(?:on|in)\\s+(?:brave|google|browser)$"), "")
+                .trim()
             if (q.isNotEmpty()) {
                 val enc = URLEncoder.encode(q, "UTF-8")
-                val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$enc"))
-                return openSafe(ctx, i, "Searching Google for $q.")
+                return openInBrave(
+                    ctx,
+                    "https://www.google.com/search?q=$enc",
+                    "Searching $q in Brave."
+                )
             }
         }
 
@@ -423,6 +442,28 @@ object ForgeCommandRouter {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+    }
+
+    private fun openInBrave(ctx: Context, url: String, okMsg: String): CommandResult {
+        val uri = Uri.parse(url)
+        val braveIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            setPackage("com.brave.browser")
+            putExtra(Browser.EXTRA_APPLICATION_ID, ctx.packageName) // Reuse 1 single tab
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            ctx.startActivity(braveIntent)
+            CommandResult.Handled(okMsg, speak = true, dismissHud = true)
+        } catch (_: Exception) {
+            // Fallback to default browser if Brave isn't installed
+            val fallback = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                ctx.startActivity(fallback)
+                CommandResult.Handled(okMsg.replace(" in Brave", ""), speak = true, dismissHud = true)
+            } catch (_: Exception) {
+                CommandResult.Handled("Could not open browser on this device.")
+            }
+        }
     }
 
     private fun openSafe(ctx: Context, intent: Intent, okMsg: String, failMsg: String = "Could not open that on this device."): CommandResult {
