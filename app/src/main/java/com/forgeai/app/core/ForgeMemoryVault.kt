@@ -85,26 +85,32 @@ class ForgeMemoryVault(private val context: Context) {
     private var ftsAvailable: Boolean = true
     private var lastSyncedSignature: String = ""
 
-    init {
-        ensureMarkdownFiles()
-        ftsAvailable = dbHelper.checkFtsAvailable()
-        syncFromDiskIfNeeded(force = false)
+        init {
+        runCatching {
+            ensureMarkdownFiles()
+            ftsAvailable = dbHelper.checkFtsAvailable()
+            syncFromDiskIfNeeded(force = false)
+        }
     }
 
     private fun resolveVaultDir(): File {
-        val docs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-        if (docs != null) {
-            val candidate = File(docs, "ForgeAI/memories")
-            if (runCatching { candidate.mkdirs() || candidate.exists() }.getOrDefault(false) &&
-                candidate.canWrite()
-            ) {
-                return candidate
+        runCatching {
+            val docs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+            if (docs != null) {
+                val candidate = File(docs, "ForgeAI/memories")
+                if ((candidate.mkdirs() || candidate.exists()) && candidate.canWrite()) {
+                    val probe = File(candidate, ".write_test")
+                    probe.writeText("ok")
+                    probe.delete()
+                    return candidate
+                }
             }
         }
         val fallback = File(context.getExternalFilesDir(null) ?: context.filesDir, "memories")
-        fallback.mkdirs()
+        runCatching { fallback.mkdirs() }
         return fallback
     }
+
 
     private fun ensureMarkdownFiles() {
         for ((cat, filename) in CATEGORY_FILES) {
