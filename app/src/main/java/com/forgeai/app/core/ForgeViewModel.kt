@@ -590,7 +590,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             // Auto-capture facts/preferences/topics (< 0.5 ms) + recall top matches (~1-5 ms)
-                        val recalled = memoryVault.recallRelevant(clean)
+                                    val recalled = runCatching { memoryVault.recallRelevant(clean) }.getOrDefault(emptyList())
             val promptWithMem = if (recalled.isNotEmpty()) {
                 "${ForgeMemoryVault.MEM_TAG_START} ${recalled.joinToString("; ")}${ForgeMemoryVault.MEM_TAG_END} $clean"
             } else {
@@ -633,9 +633,12 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
             refreshConversationsSync()
             refreshMessagesSync(convId)
             refreshDashboardSync()         
-            if (memoryVault.autoCapture(clean).isNotEmpty()) {
-                _uiState.update { it.copy(localMemories = memoryVault.listRecent(50)) }
+                        runCatching {
+                if (memoryVault.autoCapture(clean).isNotEmpty()) {
+                    _uiState.update { it.copy(localMemories = memoryVault.listRecent(50)) }
+                }
             }
+
             
         }
     }
