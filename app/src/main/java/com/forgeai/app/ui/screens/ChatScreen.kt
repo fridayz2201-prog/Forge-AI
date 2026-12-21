@@ -70,10 +70,8 @@ fun ChatScreen(
     var showThreadsSheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(state.messages.size, state.streamingBuffer.length, state.isGenerating) {
-        val total = state.messages.size + if (state.isGenerating) 1 else 0
-        if (total > 0) {
-            listState.animateScrollToItem(total - 1)
+        LaunchedEffect(state.messages.size, state.streamingBuffer.length, state.isGenerating) {
+
         }
     }
 
