@@ -130,9 +130,8 @@ extern "C" void* forge_llama_load_model(
     cparams.n_ubatch = 256;
     cparams.n_threads = n_threads > 0 ? n_threads : 4;
     cparams.n_threads_batch = cparams.n_threads;
-        cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-    cparams.type_k = GGML_TYPE_Q8_0;
-    cparams.type_v = GGML_TYPE_Q8_0;
+            cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+
 
 
     llama_context* ctx = llama_init_from_model(model, cparams);
