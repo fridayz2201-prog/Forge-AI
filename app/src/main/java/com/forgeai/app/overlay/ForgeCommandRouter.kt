@@ -208,6 +208,48 @@ object ForgeCommandRouter {
             }
         }
 
+        // ---- 13b. Auto Scroll 1-10 (minutes) for Reels / TikTok ----
+        if (lower in listOf("stop scroll", "stop auto scroll", "auto scroll off", "cancel scroll", "cancel auto scroll")) {
+            val svc = ForgeAccessibilityService.instance
+            return if (svc != null && svc.stopAutoScroll()) {
+                CommandResult.Handled("Auto scroll stopped.", speak = true, dismissHud = true)
+            } else {
+                CommandResult.Handled("Auto scroll wasn't running.")
+            }
+        }
+        Regex("(?i)^auto\\s*scroll\\s+(10|[1-9])(?:\\s*(?:min|minute|minutes))?$").find(lower)?.let { m ->
+            val mins = m.groupValues[1].toIntOrNull() ?: return@let
+            val svc = ForgeAccessibilityService.instance
+            return if (svc != null && svc.startAutoScroll(mins)) {
+                val label = if (mins == 1) "1 minute" else "$mins minutes"
+                CommandResult.Handled("Auto scroll ON every $label.", speak = true, dismissHud = true)
+            } else {
+                openSafe(
+                    ctx,
+                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                    "Turn on FORGE Accessibility to use auto scroll."
+                )
+            }
+        }
+
+        // ---- 13c. Open Website <domain/url> in Brave ----
+        val siteRegex = Regex("(?i)^(?:open\\s+website|open\\s+site|go\\s+to\\s+website|visit)\\s+(.+)$")
+        siteRegex.find(text)?.let { m ->
+            val rawSite = m.groupValues[1].trim().trimEnd('.', '!', '?')
+                .replace(Regex("(?i)\\s+dot\\s+"), ".")
+                .replace(Regex("\\s*\\.\\s*"), ".")
+                .replace(" ", "")
+            if (rawSite.isNotEmpty()) {
+                val url = when {
+                    rawSite.startsWith("http://", ignoreCase = true) ||
+                        rawSite.startsWith("https://", ignoreCase = true) -> rawSite
+                    rawSite.contains(".") -> "https://$rawSite"
+                    else -> "https://$rawSite.com"
+                }
+                return openInBrave(ctx, url, "Opening $rawSite in Brave.")
+            }
+        }
+
         // ---- 14. Open YouTube & Web Search directly in Brave ----
         if (lower in listOf(
                 "open youtube on brave", "open youtube in brave",
@@ -222,11 +264,25 @@ object ForgeCommandRouter {
                 val q = m.groupValues[1].trim().trim('"', '\'')
                 if (q.isNotEmpty()) {
                     val enc = URLEncoder.encode(q, "UTF-8")
-                    return openInBrave(
+                    val wantsAutoPlay = lower.startsWith("play ") || lower.startsWith("open youtube and play") || lower.startsWith("open youtube play")
+                    val res = openInBrave(
                         ctx,
                         "https://m.youtube.com/results?search_query=$enc",
-                        "Opening YouTube for $q in Brave."
+                        if (wantsAutoPlay) "Playing $q on YouTube." else "Opening YouTube for $q in Brave."
                     )
+                    if (wantsAutoPlay) {
+                        val svc = ForgeAccessibilityService.instance
+                        if (svc != null) {
+                            svc.scheduleClickFirstYouTubeVideo(initialDelayMs = 2400L)
+                        } else {
+                            return CommandResult.Handled(
+                                "Opened $q in Brave. Turn on FORGE Accessibility to auto-play.",
+                                speak = true,
+                                dismissHud = true
+                            )
+                        }
+                    }
+                    return res
                 }
             }
         }

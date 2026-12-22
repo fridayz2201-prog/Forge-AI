@@ -31,6 +31,10 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -99,6 +103,11 @@ class ForgeOverlayService : Service() {
     private var ttsReady = false
     private var voiceEnabled = true
     private var hudVoiceToggleView: TextView? = null
+    private var hudParams: WindowManager.LayoutParams? = null
+    private var hudInputRow: LinearLayout? = null
+    private var hudEditText: EditText? = null
+    private var hudKeyboardBtn: TextView? = null
+    private var isKeyboardOpen = false
     private var spokenUpTo = 0
     private var lastSpeakFlushMs = 0L
     private var speechRecognizer: SpeechRecognizer? = null
@@ -470,6 +479,83 @@ class ForgeOverlayService : Service() {
             }
             root.addView(orbContainer, orbParams)
 
+            // Smooth transparent square keyboard button beside the white voice circle (70% of core size)
+            val kbSize = (coreSize * 0.70f).toInt()
+            val kbBtn = TextView(this).apply {
+                text = "⌨"
+                textSize = 18f
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor("#E6FFFFFF"))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(12).toFloat()
+                    setColor(Color.parseColor("#33FFFFFF"))
+                    setStroke(dp(1), Color.parseColor("#55FFFFFF"))
+                }
+                setOnClickListener { toggleHudKeyboard() }
+            }
+            val kbParams = FrameLayout.LayoutParams(
+                kbSize,
+                kbSize,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                leftMargin = dp(82)
+                bottomMargin = dp(52) + (orbContainerSize - kbSize) / 2
+            }
+            root.addView(kbBtn, kbParams)
+            hudKeyboardBtn = kbBtn
+
+            // Floating transparent input row shown when keyboard button is tapped
+            val inputRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                visibility = View.GONE
+                setPadding(dp(12), dp(6), dp(8), dp(6))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(18).toFloat()
+                    setColor(Color.parseColor("#CC0F172A"))
+                    setStroke(dp(1), Color.parseColor("#66FFFFFF"))
+                }
+            }
+            val editText = EditText(this).apply {
+                hint = "Type command or message..."
+                setHintTextColor(Color.parseColor("#99CBD5E1"))
+                setTextColor(Color.WHITE)
+                textSize = 15f
+                background = null
+                maxLines = 2
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                imeOptions = EditorInfo.IME_ACTION_SEND
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnEditorActionListener { _, actionId, _ ->
+                    if (actionId == EditorInfo.IME_ACTION_SEND) {
+                        submitTypedHudText()
+                        true
+                    } else false
+                }
+            }
+            val sendBtn = TextView(this).apply {
+                text = "Send"
+                textSize = 14f
+                setTextColor(Color.parseColor("#93C5FD"))
+                setPadding(dp(12), dp(6), dp(8), dp(6))
+                setOnClickListener { submitTypedHudText() }
+            }
+            inputRow.addView(editText)
+            inputRow.addView(sendBtn)
+            val inputParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                leftMargin = dp(20)
+                rightMargin = dp(20)
+                bottomMargin = dp(184)
+            }
+            root.addView(inputRow, inputParams)
+            hudInputRow = inputRow
+            hudEditText = editText
+
             // Minimal floating Voice On/Off switch in top-right corner
             val voiceToggle = TextView(this).apply {
                 text = if (voiceEnabled) "Voice: ON" else "Voice: OFF"
@@ -518,7 +604,9 @@ class ForgeOverlayService : Service() {
                 gravity = Gravity.TOP or Gravity.START
             }
 
+            params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
             windowManager.addView(root, params)
+            hudParams = params
             hudView = root
             hudStatusText = status
             hudBodyText = body
@@ -572,6 +660,50 @@ class ForgeOverlayService : Service() {
         showBubble()
     }
 
+    private fun toggleHudKeyboard() {
+        if (isKeyboardOpen) {
+            hideHudKeyboard()
+        } else {
+            stopListening()
+            val root = hudView ?: return
+            val p = hudParams ?: return
+            val row = hudInputRow ?: return
+            val et = hudEditText ?: return
+            isKeyboardOpen = true
+            p.flags = p.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            runCatching { windowManager.updateViewLayout(root, p) }
+            row.visibility = View.VISIBLE
+            et.requestFocus()
+            mainHandler.postDelayed({
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT)
+            }, 80L)
+        }
+    }
+
+    private fun hideHudKeyboard() {
+        isKeyboardOpen = false
+        val et = hudEditText
+        if (et != null) {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.hideSoftInputFromWindow(et.windowToken, 0)
+        }
+        hudInputRow?.visibility = View.GONE
+        val root = hudView ?: return
+        val p = hudParams ?: return
+        p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        runCatching { windowManager.updateViewLayout(root, p) }
+    }
+
+    private fun submitTypedHudText() {
+        val text = hudEditText?.text?.toString()?.trim().orEmpty()
+        hudEditText?.setText("")
+        hideHudKeyboard()
+        if (text.isNotEmpty()) {
+            handleSpokenCommand(text)
+        }
+    }
+
     private fun removeHud() {
         cancelPendingHold()
         orbPulseAnimator?.cancel()
@@ -584,6 +716,11 @@ class ForgeOverlayService : Service() {
             orbGlowView = null
             orbCoreView = null
             hudVoiceToggleView = null
+            hudParams = null
+            hudInputRow = null
+            hudEditText = null
+            hudKeyboardBtn = null
+            isKeyboardOpen = false
         }
     }
 
