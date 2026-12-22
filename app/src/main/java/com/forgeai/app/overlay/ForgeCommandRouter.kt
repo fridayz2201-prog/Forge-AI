@@ -202,10 +202,10 @@ object ForgeCommandRouter {
         }
 
         // ---- 12b. Escalate last question (or new one) to ChatGPT Temporary Chat ----
-        val askGptRegex = Regex("(?i)^(?:let'?s\s+)?(?:ask\s+chat\s*gpt|ask\s+gpt)(?:\s+about\s+that|\s+that|\s+this)?(?:\s*[:,]?\s+(.+))?$")
+        val askGptRegex = Regex("(?i)^(?:let'?s\\s+)?(?:ask\\s+chat\\s*gpt|ask\\s+gpt)(?:\\s+about\\s+that|\\s+that|\\s+this)?(?:\\s*[:,]?\\s+(.+))?$")
         askGptRegex.find(text)?.let { m ->
             val explicit = m.groupValues[1].trim()
-                .replaceFirst(Regex("(?i)^(?:about\s+that|that|this)$"), "")
+                .replaceFirst(Regex("(?i)^(?:about\\s+that|that|this)$"), "")
                 .trim()
             val query = explicit.ifEmpty { lastUserQuery.trim() }
             if (query.isEmpty()) {
