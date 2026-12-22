@@ -6,6 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -43,7 +44,7 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
     LaunchedEffect(handoffConv) {
         val cid = handoffConv
         if (!cid.isNullOrBlank()) {
-            viewModel.selectConversation(cid)
+            viewModel.switchConversation(cid)
             navController.navigate(ForgeRoute.Chat.route) {
                 popUpTo(ForgeRoute.Dashboard.route) { saveState = true }
                 launchSingleTop = true
@@ -54,7 +55,7 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
     }
     LaunchedEffect(handoffTick) {
         if (handoffTick > 0L) {
-            state.activeConversationId?.let { viewModel.selectConversation(it) }
+            state.activeConversationId?.let { viewModel.switchConversation(it) }
         }
     }
 
