@@ -817,14 +817,17 @@ class ForgeOverlayService : Service() {
     }
 
     private fun formatHudDisplayText(raw: String): String {
-        // Zero-cost client-side humanizing: strip raw markdown markers without extra LLM tokens
         if (!raw.contains('*') && !raw.contains('`') && !raw.contains('#')) return raw
-        return raw
-            .replace("**", "")
-            .replace("`", "")
-            .replace(Regex("(?m)^#{1,3}\\s+"), "")
-\\* \\* \\* \\* \\* \\* \\* \\* \\* \\* \\* \\* \\*.\\*r\\*e\\*p\\*l\\*a\\*c\\*e\\*(\\*R\\*e\\*g\\*e\\*x\\*(\\*"\\*(\\*?\\*m\\*)\\*^\\**\\*s\\*+\\*"\\*)\\*,\\* \\*"\\*â\\*€\\*¢\\* \\*"\\*)\\*
-            .replace("*", "")
+        return raw.lines().joinToString("\n") { line ->
+            val t = line.trimStart()
+            when {
+                t.startsWith("### ") -> t.removePrefix("### ")
+                t.startsWith("## ") -> t.removePrefix("## ")
+                t.startsWith("# ") -> t.removePrefix("# ")
+                t.startsWith("* ") -> "â€¢ " + t.removePrefix("* ")
+                else -> line
+            }.replace("**", "").replace("`", "").replace("*", "")
+        }
     }
 
     private fun updateHud(status: String, body: String) {
