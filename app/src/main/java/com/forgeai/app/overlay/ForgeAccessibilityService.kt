@@ -279,42 +279,44 @@ class ForgeAccessibilityService : AccessibilityService() {
      * 2. Injects [query] into the bottom message EditText using ACTION_SET_TEXT
      * 3. Taps the Send button
      */
-    fun scheduleAskChatGptTemporaryChat(query: String, initialDelayMs: Long = 2000L) {
-        var attempts = 5
-        val step1TempChat = object : Runnable {
-            override fun run() {
-                val alreadyTemp = hasNodeText(listOf("temporary chat", "won't appear in history", "obrolan sementara"))
-                if (!alreadyTemp) {
-                    val tapped = clickNodeByLabels(listOf("temporary chat", "temporary", "obrolan sementara"))
-                        || tapTopRightTempChatIcon()
-                    if (!tapped && attempts > 1) {
-                        attempts -= 1
-                        handler.postDelayed(this, 700L)
+    fun scheduleAskChatGptTemporaryChat(query: String, initialDelayMs: Long = 2200L) {
+        val w = resources.displayMetrics.widthPixels.toFloat()
+        val h = resources.displayMetrics.heightPixels.toFloat()
+
+        // Step 1: tap Temporary Chat icon in top-right (node match first, guaranteed coordinate fallback)
+        handler.postDelayed({
+            val alreadyTemp = hasNodeText(listOf("temporary chat", "won't appear in history", "obrolan sementara"))
+            if (!alreadyTemp) {
+                val tapped = clickNodeByLabels(listOf("temporary chat", "temporary", "obrolan sementara"))
+                    || tapTopRightTempChatIcon()
+                    || tapAt(w * 0.90f, h * 0.072f)
+                Toast.makeText(
+                    this@ForgeAccessibilityService,
+                    if (tapped) "FORGE: opening Temporary Chat..." else "FORGE: gesture blocked by MIUI",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+
+            // Step 2: wait for Temporary Chat UI, then focus & inject query into composer
+            var typeAttempts = 5
+            val step2Type = object : Runnable {
+                override fun run() {
+                    val editRect = typeIntoBottomEditText(query)
+                    if (editRect != null) {
+                        // Step 3: wait for Send arrow to appear, then tap it
+                        handler.postDelayed({
+                            if (!clickNodeByLabels(listOf("send message", "send prompt", "send", "kirim"))) {
+                                tapRightOfComposer(editRect)
+                            }
+                        }, 600L)
                         return
                     }
+                    typeAttempts -= 1
+                    if (typeAttempts > 0) handler.postDelayed(this, 700L)
                 }
-                // Step 2: wait briefly for Temporary Chat screen, then type query
-                var typeAttempts = 5
-                val step2Type = object : Runnable {
-                    override fun run() {
-                        val editRect = typeIntoBottomEditText(query)
-                        if (editRect != null) {
-                            // Step 3: wait briefly for Send button to enable, then tap it
-                            handler.postDelayed({
-                                if (!clickNodeByLabels(listOf("send message", "send prompt", "send", "kirim"))) {
-                                    tapRightOfComposer(editRect)
-                                }
-                            }, 500L)
-                            return
-                        }
-                        typeAttempts -= 1
-                        if (typeAttempts > 0) handler.postDelayed(this, 700L)
-                    }
-                }
-                handler.postDelayed(step2Type, 900L)
             }
-        }
-        handler.postDelayed(step1TempChat, initialDelayMs)
+            handler.postDelayed(step2Type, 1000L)
+        }, initialDelayMs)
     }
 
     private fun hasNodeText(phrases: List<String>): Boolean {
