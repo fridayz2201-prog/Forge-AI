@@ -30,7 +30,7 @@ if(EXISTS "${LLAMA_CPP_DIR}/CMakeLists.txt")
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
     set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
     set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)
-    set(GGML_CPU_REPACK OFF CACHE BOOL "" FORCE)
+    set(GGML_CPU_REPACK ON CACHE BOOL "" FORCE)
     add_subdirectory("${LLAMA_CPP_DIR}" "${CMAKE_BINARY_DIR}/llama_cpp_build")
 
     target_compile_definitions(llama_bridge PRIVATE FORGE_HAS_LLAMA_CPP=1)

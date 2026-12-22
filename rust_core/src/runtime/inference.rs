@@ -12,7 +12,7 @@ pub fn format_chat_prompt(system_prompt: &str, history: &[MessageRecord], user_m
         out.push_str("\n<|im_end|>\n");
     }
 
-    // Keep only the most recent 12 turns to protect small context windows on mobile.
+    // Keep only the most recent 4 messages and cap old bodies to reduce prompt prefill wait on mobile.
     let start = history.len().saturating_sub(4);
     for msg in &history[start..] {
         let role = match msg.role.as_str() {
@@ -20,7 +20,15 @@ pub fn format_chat_prompt(system_prompt: &str, history: &[MessageRecord], user_m
             "assistant" => "assistant",
             _ => "user",
         };
-        out.push_str(&format!("<|im_start|>{role}\n{}\n<|im_end|>\n", msg.content.trim()));
+        let trimmed = msg.content.trim();
+        let max_chars = if role == "assistant" { 320 } else { 240 };
+        let body: String = if trimmed.chars().count() > max_chars {
+            let cut: String = trimmed.chars().take(max_chars).collect();
+            format!("{cut}...")
+        } else {
+            trimmed.to_string()
+        };
+        out.push_str(&format!("<|im_start|>{role}\n{body}\n<|im_end|>\n"));
     }
 
     out.push_str("<|im_start|>user\n");

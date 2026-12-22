@@ -195,6 +195,8 @@ extern "C" int forge_llama_generate(
     }
 
     auto* handle = static_cast<ForgeLlamaHandle*>(raw);
+    // Pin THIS worker thread (Dispatchers.IO) to the 2 fast Cortex-A76 cores (#6-7) on Snapdragon 732G
+    pin_to_big_cores_if_applicable(handle->n_threads);
     const llama_vocab* vocab = llama_model_get_vocab(handle->model);
     if (!vocab) {
         write_err(err_buf, err_buf_len, "Model vocabulary unavailable");

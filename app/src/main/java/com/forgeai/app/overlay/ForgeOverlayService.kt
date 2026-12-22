@@ -1021,7 +1021,8 @@ class ForgeOverlayService : Service() {
                 return@launch
             }
 
-            val acc = StringBuilder()
+            val acc = StringBuilder(256)
+            var lastHudPushMs = 0L
             spokenUpTo = 0
             lastSpeakFlushMs = 0L
             runCatching { tts?.stop() }
@@ -1031,10 +1032,14 @@ class ForgeOverlayService : Service() {
                 object : TokenCallback {
                     override fun onToken(token: String) {
                         acc.append(token)
-                        val clean = stripThink(acc.toString())
-                        if (clean.isNotEmpty()) {
-                            updateHud("", clean)
-                            maybeFlushStreamingSpeech(clean, isFinal = false)
+                        val now = System.currentTimeMillis()
+                        if (now - lastHudPushMs >= 50L || lastHudPushMs == 0L) {
+                            lastHudPushMs = now
+                            val clean = stripThink(acc.toString())
+                            if (clean.isNotEmpty()) {
+                                updateHud("", clean)
+                                maybeFlushStreamingSpeech(clean, isFinal = false)
+                            }
                         }
                     }
                 }
