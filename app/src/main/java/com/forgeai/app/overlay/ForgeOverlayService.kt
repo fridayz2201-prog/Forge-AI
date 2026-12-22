@@ -12,6 +12,8 @@ import android.content.Context
 import android.content.Intent
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -361,9 +363,22 @@ class ForgeOverlayService : Service() {
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
                 setShadowLayer(12f, 0f, 2f, Color.parseColor("#E6000000"))
-                maxLines = 12
+                maxLines = 14
                 isVerticalScrollBarEnabled = false
+                setTextIsSelectable(true)
                 movementMethod = ScrollingMovementMethod()
+                setOnTouchListener { _, event ->
+                    if (event.action == MotionEvent.ACTION_DOWN) {
+                        // Allow native selection handles & Copy menu inside the floating HUD
+                        val rootV = hudView
+                        val p = hudParams
+                        if (rootV != null && p != null && (p.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0) {
+                            p.flags = p.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+                            runCatching { windowManager.updateViewLayout(rootV, p) }
+                        }
+                    }
+                    false
+                }
             }
 
             textStack.addView(status)
@@ -592,6 +607,43 @@ class ForgeOverlayService : Service() {
             }
             root.addView(voiceToggle, toggleParams)
             hudVoiceToggleView = voiceToggle
+
+            // Minimal floating Copy button next to Voice toggle
+            val copyPill = TextView(this).apply {
+                text = "Copy"
+                textSize = 12f
+                setTextColor(Color.parseColor("#E6FFFFFF"))
+                setShadowLayer(8f, 0f, 2f, Color.parseColor("#CC000000"))
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(16).toFloat()
+                    setColor(Color.parseColor("#331E293B"))
+                    setStroke(dp(1), Color.parseColor("#44FFFFFF"))
+                }
+                setOnClickListener {
+                    val txt = hudBodyText?.text?.toString()?.trim().orEmpty()
+                    if (txt.isNotEmpty()) {
+                        val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cb.setPrimaryClip(ClipData.newPlainText("FORGE", txt))
+                        val prev = hudStatusText?.text?.toString().orEmpty()
+                        hudStatusText?.text = "Copied!"
+                        mainHandler.postDelayed({
+                            if (hudStatusText?.text?.toString() == "Copied!") {
+                                hudStatusText?.text = prev
+                            }
+                        }, 1200L)
+                    }
+                }
+            }
+            val copyParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = dp(46)
+                marginEnd = dp(104)
+            }
+            root.addView(copyPill, copyParams)
 
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,

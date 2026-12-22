@@ -195,6 +195,114 @@ class ForgeAccessibilityService : AccessibilityService() {
         return wasRunning
     }
 
+    /**
+     * Automates Mi Music:
+     * - shuffle=true  ("play any music"): taps "My music" tab, then taps "Shuffle playback"
+     * - shuffle=false ("play music"): taps the play triangle icon on the bottom mini-player
+     */
+    fun scheduleMiMusicAction(shuffle: Boolean, initialDelayMs: Long = 1800L) {
+        if (shuffle) {
+            var tabAttempts = 5
+            val tapTab = object : Runnable {
+                override fun run() {
+                    if (clickNodeByLabels(listOf("my music", "musik saya", "my library"))) {
+                        // Now wait for the tab to load and tap Shuffle playback
+                        var shufAttempts = 5
+                        val tapShuffle = object : Runnable {
+                            override fun run() {
+                                if (clickNodeByLabels(listOf("shuffle playback", "shuffle all", "shuffle", "acak"))) {
+                                    return
+                                }
+                                shufAttempts -= 1
+                                if (shufAttempts > 0) handler.postDelayed(this, 800L)
+                            }
+                        }
+                        handler.postDelayed(tapShuffle, 1100L)
+                        return
+                    }
+                    tabAttempts -= 1
+                    if (tabAttempts > 0) handler.postDelayed(this, 800L)
+                }
+            }
+            handler.postDelayed(tapTab, initialDelayMs)
+        } else {
+            var attempts = 5
+            val tapPlay = object : Runnable {
+                override fun run() {
+                    if (clickBottomPlayTriangle()) return
+                    attempts -= 1
+                    if (attempts > 0) {
+                        handler.postDelayed(this, 800L)
+                    } else {
+                        // Fallback: tap bottom mini-player play triangle spot on Mi Music
+                        val w = resources.displayMetrics.widthPixels.toFloat()
+                        val h = resources.displayMetrics.heightPixels.toFloat()
+                        tapAt(w * 0.80f, h * 0.86f)
+                    }
+                }
+            }
+            handler.postDelayed(tapPlay, initialDelayMs)
+        }
+    }
+
+    private fun clickNodeByLabels(labels: List<String>): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+            val text = (node.text?.toString() ?: "").trim().lowercase()
+            val desc = (node.contentDescription?.toString() ?: "").trim().lowercase()
+            val matched = labels.any { lbl ->
+                text == lbl || desc == lbl || text.contains(lbl) || desc.contains(lbl)
+            }
+            if (matched) {
+                var target: AccessibilityNodeInfo? = node
+                while (target != null && !target.isClickable) {
+                    target = target.parent
+                }
+                if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return true
+                }
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                if (rect.width() > 0 && rect.height() > 0) {
+                    return tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
+                }
+            }
+        }
+        return false
+    }
+
+    private fun clickBottomPlayTriangle(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val screenH = resources.displayMetrics.heightPixels
+        val minTop = (screenH * 0.72f).toInt()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.top < minTop) continue
+            val desc = (node.contentDescription?.toString() ?: "").trim().lowercase()
+            val id = (node.viewIdResourceName ?: "").lowercase()
+            val isPlay = desc == "play" || desc == "putar" || desc.contains("play button") ||
+                id.contains("btn_play") || id.contains("play_pause") || id.contains("mini_play")
+            if (isPlay && node.isClickable) {
+                if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                return tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
+            }
+        }
+        return false
+    }
+
     private fun swipeUpNextReel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
         val w = resources.displayMetrics.widthPixels.toFloat()

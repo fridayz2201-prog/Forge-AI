@@ -158,7 +158,13 @@ object ForgeCommandRouter {
             sendMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PAUSE)
             return CommandResult.Handled("Paused.")
         }
-        if (lower in listOf("play", "play music", "resume", "resume music")) {
+        if (lower in listOf("play any music", "play random music", "shuffle music", "play shuffle music", "play my music")) {
+            return openMiMusicAndPlay(ctx, shuffle = true)
+        }
+        if (lower in listOf("play music", "resume music", "play song", "open music")) {
+            return openMiMusicAndPlay(ctx, shuffle = false)
+        }
+        if (lower in listOf("play", "resume")) {
             sendMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY)
             return CommandResult.Handled("Playing.")
         }
@@ -498,6 +504,41 @@ object ForgeCommandRouter {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+    }
+
+    private fun openMiMusicAndPlay(ctx: Context, shuffle: Boolean): CommandResult {
+        val pm = ctx.packageManager
+        val launch = pm.getLaunchIntentForPackage("com.miui.player")
+            ?: run {
+                val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
+                val apps = pm.queryIntentActivities(mainIntent, 0)
+                val match = apps.firstOrNull {
+                    val name = it.loadLabel(pm).toString().lowercase(Locale.getDefault())
+                    name == "music" || name == "mi music" || name.contains("mi music") || name == "musik"
+                }
+                match?.let { pm.getLaunchIntentForPackage(it.activityInfo.packageName) }
+            }
+            ?: return CommandResult.Handled("Mi Music app not found on this device.")
+
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            ctx.startActivity(launch)
+            val svc = ForgeAccessibilityService.instance
+            if (svc != null) {
+                svc.scheduleMiMusicAction(shuffle = shuffle, initialDelayMs = 1800L)
+                val msg = if (shuffle) "Opening Mi Music and shuffling your music." else "Opening Mi Music and playing."
+                CommandResult.Handled(msg, speak = true, dismissHud = true)
+            } else {
+                sendMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY)
+                CommandResult.Handled(
+                    "Opened Mi Music. Turn on FORGE Accessibility to auto-tap play.",
+                    speak = true,
+                    dismissHud = true
+                )
+            }
+        } catch (_: Exception) {
+            CommandResult.Handled("Could not open Mi Music.")
+        }
     }
 
     private fun openInBrave(ctx: Context, url: String, okMsg: String): CommandResult {

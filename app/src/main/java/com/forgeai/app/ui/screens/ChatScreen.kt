@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -338,27 +339,31 @@ fun ChatScreen(
                                 }
                             )
                             if (showThought) {
-                                Text(
-                                    parsed.thinking,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(bottom = 6.dp)
-                                )
+                                SelectionContainer {
+                                    Text(
+                                        parsed.thinking,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(bottom = 6.dp)
+                                    )
+                                }
                             }
                         }
 
-                        if (isUser) {
-                            Text(
-                                msg.content,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        } else {
-                            val displayText = parsed?.answer ?: msg.content
-                            val formatted = remember(displayText) { formatMarkdown(displayText) }
-                            Text(
-                                formatted,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
+                        SelectionContainer {
+                            if (isUser) {
+                                Text(
+                                    msg.content,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            } else {
+                                val displayText = parsed?.answer ?: msg.content
+                                val formatted = remember(displayText) { formatMarkdown(displayText) }
+                                Text(
+                                    formatted,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
                         }
 
                         if (msg.tokensGenerated != null && msg.durationMs != null) {
