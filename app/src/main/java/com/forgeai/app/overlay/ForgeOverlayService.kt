@@ -41,6 +41,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.forgeai.app.MainActivity
+import android.view.animation.DecelerateInterpolator
+import com.forgeai.app.core.ForgeMemoryVault
 import com.forgeai.app.core.ForgeNative
 import com.forgeai.app.core.TokenCallback
 import kotlinx.coroutines.CoroutineScope
@@ -109,7 +111,13 @@ class ForgeOverlayService : Service() {
     private var hudBodyText: EditText? = null
     private var orbGlowView: View? = null
     private var orbCoreView: View? = null
+    private enum class OrbState { IDLE, LISTENING, PROCESSING, GENERATING, ERROR }
+
     private var orbPulseAnimator: ObjectAnimator? = null
+    private var currentOrbState: OrbState = OrbState.IDLE
+    private var lastRenderedBody: String = ""
+    private var lastRenderedStatus: String = ""
+    private val memoryVault by lazy { ForgeMemoryVault(applicationContext) }
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -147,18 +155,10 @@ class ForgeOverlayService : Service() {
     }
 
     private fun buildHudSystemPrompt(): String {
-        val base = "Voice HUD mode: reply in 1 short, direct, useful sentence (max 15-20 words). No markdown, no asterisks, no filler."
-        val prefs = getSharedPreferences("forge_local_memory", Context.MODE_PRIVATE)
-        val rawJson = prefs.getString("facts_json", "[]") ?: "[]"
-        val arr = runCatching { JSONArray(rawJson) }.getOrDefault(JSONArray())
-        val facts = buildList {
-            for (i in 0 until arr.length()) {
-                val f = arr.optString(i).trim()
-                if (f.isNotEmpty()) add(f)
-            }
-        }
-        return if (facts.isEmpty()) base
-        else base + "\n\nRemember about the user:\n" + facts.joinToString("\n") { "- $it" }
+        val base = "Speak like a warm, helpful friend. Reply in 1 short, natural sentence (max 15-20 words). Plain text only — no markdown, no asterisks, no bullet lists."
+        val summary = runCatching { memoryVault.buildCoreSystemSummary() }.getOrDefault("")
+        return if (summary.isEmpty()) base
+        else "$base\n\nRemember about the user:\n$summary"
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -653,29 +653,87 @@ class ForgeOverlayService : Service() {
         holdStartRunnable = null
     }
 
-    private fun setOrbListeningVisual(active: Boolean) {
+    private fun animationsEnabled(): Boolean {
+        return runCatching {
+            Settings.Global.getFloat(
+                contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) > 0f
+        }.getOrDefault(true)
+    }
+
+    private fun setOrbState(state: OrbState) {
         mainHandler.post {
             val glow = orbGlowView ?: return@post
+            if (currentOrbState == state && orbPulseAnimator != null) return@post
+            currentOrbState = state
             orbPulseAnimator?.cancel()
             orbPulseAnimator = null
 
-            if (active) {
-                glow.alpha = 1f
-                val sx = PropertyValuesHolder.ofFloat(View.SCALE_X, 0.92f, 1.25f)
-                val sy = PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.92f, 1.25f)
-                val al = PropertyValuesHolder.ofFloat(View.ALPHA, 0.7f, 1f)
-                orbPulseAnimator = ObjectAnimator.ofPropertyValuesHolder(glow, sx, sy, al).apply {
-                    duration = 700L
-                    repeatMode = ValueAnimator.REVERSE
-                    repeatCount = ValueAnimator.INFINITE
-                    start()
-                }
-            } else {
+            if (!animationsEnabled()) {
                 glow.scaleX = 1f
                 glow.scaleY = 1f
-                glow.alpha = 0.75f
+                glow.alpha = when (state) {
+                    OrbState.LISTENING -> 1f
+                    OrbState.GENERATING, OrbState.PROCESSING -> 0.9f
+                    OrbState.ERROR -> 0.55f
+                    OrbState.IDLE -> 0.72f
+                }
+                return@post
+            }
+
+            when (state) {
+                OrbState.IDLE -> {
+                    val al = PropertyValuesHolder.ofFloat(View.ALPHA, 0.62f, 0.80f)
+                    orbPulseAnimator = ObjectAnimator.ofPropertyValuesHolder(glow, al).apply {
+                        duration = 2600L
+                        repeatMode = ValueAnimator.REVERSE
+                        repeatCount = ValueAnimator.INFINITE
+                        start()
+                    }
+                }
+                OrbState.LISTENING -> {
+                    val sx = PropertyValuesHolder.ofFloat(View.SCALE_X, 0.94f, 1.24f)
+                    val sy = PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.94f, 1.24f)
+                    val al = PropertyValuesHolder.ofFloat(View.ALPHA, 0.72f, 1f)
+                    orbPulseAnimator = ObjectAnimator.ofPropertyValuesHolder(glow, sx, sy, al).apply {
+                        duration = 650L
+                        repeatMode = ValueAnimator.REVERSE
+                        repeatCount = ValueAnimator.INFINITE
+                        start()
+                    }
+                }
+                OrbState.PROCESSING -> {
+                    val al = PropertyValuesHolder.ofFloat(View.ALPHA, 0.45f, 0.95f)
+                    orbPulseAnimator = ObjectAnimator.ofPropertyValuesHolder(glow, al).apply {
+                        duration = 420L
+                        repeatMode = ValueAnimator.REVERSE
+                        repeatCount = ValueAnimator.INFINITE
+                        start()
+                    }
+                }
+                OrbState.GENERATING -> {
+                    val sx = PropertyValuesHolder.ofFloat(View.SCALE_X, 0.97f, 1.08f)
+                    val sy = PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.97f, 1.08f)
+                    val al = PropertyValuesHolder.ofFloat(View.ALPHA, 0.75f, 0.96f)
+                    orbPulseAnimator = ObjectAnimator.ofPropertyValuesHolder(glow, sx, sy, al).apply {
+                        duration = 900L
+                        repeatMode = ValueAnimator.REVERSE
+                        repeatCount = ValueAnimator.INFINITE
+                        start()
+                    }
+                }
+                OrbState.ERROR -> {
+                    glow.alpha = 0.45f
+                    glow.animate().alpha(0.75f).setDuration(360L).setInterpolator(DecelerateInterpolator()).start()
+                }
             }
         }
+    }
+
+    private fun setOrbListeningVisual(active: Boolean) {
+        setOrbState(if (active) OrbState.LISTENING else OrbState.IDLE)
     }
 
     private fun dismissHudToBubble() {
@@ -751,18 +809,46 @@ class ForgeOverlayService : Service() {
             hudVoiceToggleView = null
             hudParams = null
             hudKeyboardBtn = null
+            lastRenderedBody = ""
+            lastRenderedStatus = ""
+            currentOrbState = OrbState.IDLE
             isKeyboardOpen = false
         }
+    }
+
+    private fun formatHudDisplayText(raw: String): String {
+        // Zero-cost client-side humanizing: strip raw markdown markers without extra LLM tokens
+        if (!raw.contains('*') && !raw.contains('`') && !raw.contains('#')) return raw
+        return raw
+            .replace("**", "")
+            .replace("`", "")
+            .replace(Regex("(?m)^#{1,3}\s+"), "")
+            .replace(Regex("(?m)^\*\s+"), "• ")
+            .replace("*", "")
     }
 
     private fun updateHud(status: String, body: String) {
         mainHandler.post {
             if (handedOffToChat) return@post
-            hudStatusText?.text = status
+            if (status != lastRenderedStatus) {
+                lastRenderedStatus = status
+                hudStatusText?.text = status
+            }
             val et = hudBodyText ?: return@post
-            et.setText(body)
+            val display = formatHudDisplayText(body)
+            if (display != lastRenderedBody) {
+                val wasEmpty = lastRenderedBody.isEmpty() || lastRenderedBody == "Yes sir?"
+                lastRenderedBody = display
+                et.setText(display)
+                // Gentle fade-in only when a new response starts (zero per-token animation cost)
+                if (wasEmpty && display.isNotEmpty() && animationsEnabled()) {
+                    et.alpha = 0.72f
+                    et.animate().alpha(1f).setDuration(140L).setInterpolator(DecelerateInterpolator()).start()
+                }
+            }
 
-            // Dynamically keep text inside screen borders (top 86dp .. bottom 188dp above orb)
+            // Keep text inside safe screen borders (top 86dp .. bottom 188dp above orb)
+            // Use 8dp hysteresis to avoid layout thrashing on every streamed line
             val stack = hudTextStack
             val lp = stack?.layoutParams as? FrameLayout.LayoutParams
             val layout = et.layout
@@ -777,14 +863,14 @@ class ForgeOverlayService : Service() {
                 } else {
                     baseHudTopMarginPx
                 }
-                if (lp.topMargin != targetTop) {
+                if (abs(lp.topMargin - targetTop) >= dp(8)) {
                     lp.topMargin = targetTop
                     stack.layoutParams = lp
                 }
 
                 // If reply hits the full safe screen border during generation -> open Forge Chat & finish writing there
                 if (isGenerating && maxHudBodyHeightPx > 0 && layout.height > maxHudBodyHeightPx) {
-                    handoffToForgeChat(body)
+                    handoffToForgeChat(display)
                 }
             }
         }
@@ -1017,7 +1103,7 @@ class ForgeOverlayService : Service() {
     }
 
     private fun handleSpokenCommand(spoken: String) {
-        var promptForLlm = "(Reply in 1 short sentence, max 15 words, direct and useful, no markdown.) $spoken"
+        var promptForLlm = "(Warm, natural, human reply in 1 short sentence, max 15-18 words, plain text.) $spoken"
         var statusLabel = "Thinking..."
         when (val cmd = ForgeCommandRouter.tryExecute(this, spoken, lastUserQuery)) {
             is CommandResult.Handled -> {
@@ -1042,7 +1128,8 @@ class ForgeOverlayService : Service() {
         }
 
         isGenerating = true
-        updateHud(statusLabel, spoken)
+        setOrbState(OrbState.PROCESSING)
+        updateHud("Thinking…", spoken)
 
         serviceScope.launch {
             val dashRaw = ForgeNative.nativeGetDashboard()
@@ -1081,15 +1168,24 @@ class ForgeOverlayService : Service() {
                 return@launch
             }
 
+            // Recall relevant facts from the shared Markdown memory vault
+            val recalled = runCatching { memoryVault.recallRelevant(spoken) }.getOrDefault(emptyList())
+            val finalPrompt = if (recalled.isNotEmpty()) {
+                "${ForgeMemoryVault.MEM_TAG_START} ${recalled.joinToString("; ")}${ForgeMemoryVault.MEM_TAG_END} $promptForLlm"
+            } else {
+                promptForLlm
+            }
+
             val acc = StringBuilder(256)
             var lastHudPushMs = 0L
             handedOffToChat = false
             spokenUpTo = 0
             lastSpeakFlushMs = 0L
             runCatching { tts?.stop() }
+            setOrbState(OrbState.GENERATING)
             val raw = ForgeNative.nativeGenerateChat(
                 convId,
-                promptForLlm,
+                finalPrompt,
                 object : TokenCallback {
                     override fun onToken(token: String) {
                         acc.append(token)
@@ -1120,17 +1216,20 @@ class ForgeOverlayService : Service() {
                     handoffFinishedTick.value = System.currentTimeMillis()
                     handedOffToChat = false
                 } else {
+                    setOrbState(OrbState.IDLE)
                     updateHud("Hold to talk • Double-tap for hands-free", finalAnswer)
                 }
                 maybeFlushStreamingSpeech(finalAnswer, isFinal = true)
+                runCatching { memoryVault.autoCapture(spoken) }
             } else {
-                val err = runCatching { JSONObject(raw).optString("error") }.getOrDefault("Error")
+                val err = runCatching { JSONObject(raw).optString("error") }.getOrDefault("Something went wrong.")
                 if (handedOffToChat) {
                     handoffLiveText.value = ""
                     handoffFinishedTick.value = System.currentTimeMillis()
                     handedOffToChat = false
                 } else {
-                    updateHud("Error", err)
+                    setOrbState(OrbState.ERROR)
+                    updateHud("Couldn't answer", err)
                 }
             }
         }

@@ -534,6 +534,14 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun updateLiveHandoffBuffer(text: String) {
+        _uiState.update { it.copy(isGenerating = true, streamingBuffer = text) }
+    }
+
+    fun finishLiveHandoff() {
+        _uiState.update { it.copy(isGenerating = false, streamingBuffer = "") }
+    }
+
     fun switchConversation(convId: String) {
         if (!ForgeNative.isLoaded || convId == _uiState.value.activeConversationId) return
         viewModelScope.launch(Dispatchers.IO) {

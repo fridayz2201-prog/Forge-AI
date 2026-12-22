@@ -39,7 +39,14 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     val handoffConv by ForgeOverlayService.handoffConvId.collectAsState()
+    val handoffLive by ForgeOverlayService.handoffLiveText.collectAsState()
     val handoffTick by ForgeOverlayService.handoffFinishedTick.collectAsState()
+
+    LaunchedEffect(handoffLive) {
+        if (handoffLive.isNotEmpty()) {
+            viewModel.updateLiveHandoffBuffer(handoffLive)
+        }
+    }
 
     LaunchedEffect(handoffConv) {
         val cid = handoffConv
@@ -55,6 +62,7 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
     }
     LaunchedEffect(handoffTick) {
         if (handoffTick > 0L) {
+            viewModel.finishLiveHandoff()
             state.activeConversationId?.let { viewModel.switchConversation(it) }
         }
     }
