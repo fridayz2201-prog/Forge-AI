@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Bundle
 import android.os.Looper
+import android.widget.Toast
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -71,10 +72,9 @@ class ForgeAccessibilityService : AccessibilityService() {
      * Schedules clicking the first video result after Brave loads m.youtube.com/results.
      * Retries up to 5 times while the page finishes loading.
      */
-    fun scheduleClickFirstYouTubeVideo(initialDelayMs: Long = 2800L) {
+    fun scheduleClickFirstYouTubeVideo(initialDelayMs: Long = 3200L) {
         cancelPendingYouTubeClick()
-        var attemptsLeft = 4
-        var didTapOnce = false
+        var step = 0
         val r = object : Runnable {
             override fun run() {
                 val root = rootInActiveWindow
@@ -82,24 +82,34 @@ class ForgeAccessibilityService : AccessibilityService() {
                 val onBrave = pkg.contains("brave", ignoreCase = true)
                 val stillOnResults = hasNodeText(listOf("results?search_query=", "search_query="))
 
-                if (didTapOnce && onBrave && !stillOnResults) {
-                    // Already navigated away from search results -> video is playing!
+                if (step >= 1 && onBrave && !stillOnResults) {
+                    // Left search results -> video is opening!
                     pendingYtRunnable = null
                     return
                 }
 
-                if (onBrave || attemptsLeft <= 2) {
+                if (onBrave || step >= 1) {
                     val w = resources.displayMetrics.widthPixels.toFloat()
                     val h = resources.displayMetrics.heightPixels.toFloat()
-                    // Real finger-style tap dead-center on the first m.youtube.com/results thumbnail
-                    val tapY = if (!didTapOnce) h * 0.28f else h * 0.32f
-                    tapAt(w * 0.50f, tapY)
-                    didTapOnce = true
+                    // Step 0: tap thumbnail center (28%). Step 1: tap title link (43%). Step 2: retry thumbnail (30%).
+                    val tapY = when (step) {
+                        0 -> h * 0.28f
+                        1 -> h * 0.43f
+                        else -> h * 0.30f
+                    }
+                    val ok = tapAt(w * 0.50f, tapY)
+                    if (step == 0) {
+                        Toast.makeText(
+                            this@ForgeAccessibilityService,
+                            if (ok) "FORGE: tapping video..." else "FORGE: gesture blocked by MIUI",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
 
-                attemptsLeft -= 1
-                if (attemptsLeft > 0) {
-                    handler.postDelayed(this, 1300L)
+                step += 1
+                if (step < 3) {
+                    handler.postDelayed(this, 1500L)
                 } else {
                     pendingYtRunnable = null
                 }
@@ -116,8 +126,11 @@ class ForgeAccessibilityService : AccessibilityService() {
 
     private fun tapAt(x: Float, y: Float): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
-        val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 80L)
+        val path = Path().apply {
+            moveTo(x, y)
+            lineTo(x + 1f, y + 1f)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 90L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return dispatchGesture(gesture, null, null)
     }
