@@ -30,7 +30,7 @@ sealed class CommandResult {
  */
 object ForgeCommandRouter {
 
-    fun tryExecute(ctx: Context, rawText: String): CommandResult {
+    fun tryExecute(ctx: Context, rawText: String, lastUserQuery: String = ""): CommandResult {
         var text = rawText.trim()
         if (text.isEmpty()) return CommandResult.None
         // Strip natural wake/polite lead-ins so phrasing stays super flexible
@@ -199,6 +199,19 @@ object ForgeCommandRouter {
         }
         if (lower.contains("airplane")) {
             return openSafe(ctx, Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS), "Opening airplane mode settings.")
+        }
+
+        // ---- 12b. Escalate last question (or new one) to ChatGPT Temporary Chat ----
+        val askGptRegex = Regex("(?i)^(?:let'?s\s+)?(?:ask\s+chat\s*gpt|ask\s+gpt)(?:\s+about\s+that|\s+that|\s+this)?(?:\s*[:,]?\s+(.+))?$")
+        askGptRegex.find(text)?.let { m ->
+            val explicit = m.groupValues[1].trim()
+                .replaceFirst(Regex("(?i)^(?:about\s+that|that|this)$"), "")
+                .trim()
+            val query = explicit.ifEmpty { lastUserQuery.trim() }
+            if (query.isEmpty()) {
+                return CommandResult.Handled("Ask me a question first, or say: ask ChatGPT <your question>.")
+            }
+            return openChatGptTempChat(ctx, query)
         }
 
         // ---- 13. Google Maps Navigation (#13) ----
@@ -504,6 +517,39 @@ object ForgeCommandRouter {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+    }
+
+    private fun openChatGptTempChat(ctx: Context, query: String): CommandResult {
+        val pm = ctx.packageManager
+        val launch = pm.getLaunchIntentForPackage("com.openai.chatgpt")
+            ?: run {
+                val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
+                val apps = pm.queryIntentActivities(mainIntent, 0)
+                val match = apps.firstOrNull {
+                    val name = it.loadLabel(pm).toString().lowercase(Locale.getDefault())
+                    name.contains("chatgpt") || name.contains("chat gpt")
+                }
+                match?.let { pm.getLaunchIntentForPackage(it.activityInfo.packageName) }
+            }
+            ?: return CommandResult.Handled("ChatGPT app not found on this device.")
+
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            ctx.startActivity(launch)
+            val svc = ForgeAccessibilityService.instance
+            if (svc != null) {
+                svc.scheduleAskChatGptTemporaryChat(query, initialDelayMs = 2000L)
+                CommandResult.Handled("Asking ChatGPT in Temporary Chat.", speak = true, dismissHud = true)
+            } else {
+                CommandResult.Handled(
+                    "Opened ChatGPT. Turn on FORGE Accessibility to auto-type and send.",
+                    speak = true,
+                    dismissHud = true
+                )
+            }
+        } catch (_: Exception) {
+            CommandResult.Handled("Could not open ChatGPT.")
+        }
     }
 
     private fun openMiMusicAndPlay(ctx: Context, shuffle: Boolean): CommandResult {

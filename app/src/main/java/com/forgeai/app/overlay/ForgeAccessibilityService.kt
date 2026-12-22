@@ -6,6 +6,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
+import android.os.Bundle
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -301,6 +302,127 @@ class ForgeAccessibilityService : AccessibilityService() {
             }
         }
         return false
+    }
+
+    /**
+     * Automates asking ChatGPT in Temporary Chat:
+     * 1. Taps the Temporary Chat toggle in the top-right (if not already in Temporary Chat)
+     * 2. Injects [query] into the bottom message EditText using ACTION_SET_TEXT
+     * 3. Taps the Send button
+     */
+    fun scheduleAskChatGptTemporaryChat(query: String, initialDelayMs: Long = 2000L) {
+        var attempts = 5
+        val step1TempChat = object : Runnable {
+            override fun run() {
+                val alreadyTemp = hasNodeText(listOf("temporary chat", "won't appear in history", "obrolan sementara"))
+                if (!alreadyTemp) {
+                    val tapped = clickNodeByLabels(listOf("temporary chat", "temporary", "obrolan sementara"))
+                        || tapTopRightTempChatIcon()
+                    if (!tapped && attempts > 1) {
+                        attempts -= 1
+                        handler.postDelayed(this, 700L)
+                        return
+                    }
+                }
+                // Step 2: wait briefly for Temporary Chat screen, then type query
+                var typeAttempts = 5
+                val step2Type = object : Runnable {
+                    override fun run() {
+                        val editRect = typeIntoBottomEditText(query)
+                        if (editRect != null) {
+                            // Step 3: wait briefly for Send button to enable, then tap it
+                            handler.postDelayed({
+                                if (!clickNodeByLabels(listOf("send message", "send prompt", "send", "kirim"))) {
+                                    tapRightOfComposer(editRect)
+                                }
+                            }, 500L)
+                            return
+                        }
+                        typeAttempts -= 1
+                        if (typeAttempts > 0) handler.postDelayed(this, 700L)
+                    }
+                }
+                handler.postDelayed(step2Type, 900L)
+            }
+        }
+        handler.postDelayed(step1TempChat, initialDelayMs)
+    }
+
+    private fun hasNodeText(phrases: List<String>): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+            val text = (node.text?.toString() ?: "").trim().lowercase()
+            if (text.isNotEmpty() && phrases.any { text.contains(it) }) return true
+        }
+        return false
+    }
+
+    private fun tapTopRightTempChatIcon(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val w = resources.displayMetrics.widthPixels
+        val h = resources.displayMetrics.heightPixels
+        val maxBottom = (h * 0.16f).toInt()
+        val minLeft = (w * 0.72f).toInt()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (node.isClickable && rect.top >= 0 && rect.bottom <= maxBottom && rect.left >= minLeft && rect.width() >= 48) {
+                if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                return tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
+            }
+        }
+        return false
+    }
+
+    private fun typeIntoBottomEditText(text: String): Rect? {
+        val root = rootInActiveWindow ?: return null
+        val h = resources.displayMetrics.heightPixels
+        val minTop = (h * 0.35f).toInt()
+        var best: AccessibilityNodeInfo? = null
+        var bestRect: Rect? = null
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+            val cls = node.className?.toString() ?: ""
+            if (cls.contains("EditText", ignoreCase = true) || node.isEditable) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                if (rect.top >= minTop && (bestRect == null || rect.bottom > bestRect.bottom)) {
+                    best = node
+                    bestRect = rect
+                }
+            }
+        }
+        val target = best ?: return null
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        return bestRect
+    }
+
+    private fun tapRightOfComposer(editRect: Rect): Boolean {
+        val w = resources.displayMetrics.widthPixels
+        val tapX = (w * 0.90f)
+        val tapY = editRect.centerY().toFloat()
+        return tapAt(tapX, tapY)
     }
 
     private fun swipeUpNextReel() {

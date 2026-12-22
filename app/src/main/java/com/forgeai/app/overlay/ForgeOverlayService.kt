@@ -118,6 +118,7 @@ class ForgeOverlayService : Service() {
     private var isContinuousMode = false
     private var isGenerating = false
     private var overlayConvId: String? = null
+    private var lastUserQuery: String = "" 
     private var lastOrbTapUpMs = 0L
     private var lastBubbleY = -1
     private var holdStartRunnable: Runnable? = null
@@ -998,7 +999,7 @@ class ForgeOverlayService : Service() {
     private fun handleSpokenCommand(spoken: String) {
         var promptForLlm = "(Reply in 1 short sentence, max 15 words, direct and useful, no markdown.) $spoken"
         var statusLabel = "Thinking..."
-        when (val cmd = ForgeCommandRouter.tryExecute(this, spoken)) {
+        when (val cmd = ForgeCommandRouter.tryExecute(this, spoken, lastUserQuery)) {
             is CommandResult.Handled -> {
                 updateHud("Hold to talk • Double-tap for hands-free", cmd.message)
                 if (cmd.speak) speak(cmd.message.take(220))
@@ -1014,6 +1015,7 @@ class ForgeOverlayService : Service() {
             is CommandResult.None -> Unit
         }
 
+        lastUserQuery = spoken.trim()
         if (!ForgeNative.isLoaded) {
             updateHud("Error", "Native AI core not loaded.")
             return
