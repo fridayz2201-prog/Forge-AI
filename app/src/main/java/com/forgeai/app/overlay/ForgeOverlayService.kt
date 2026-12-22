@@ -96,7 +96,7 @@ class ForgeOverlayService : Service() {
     private var bubbleView: View? = null
     private var hudView: View? = null
     private var hudStatusText: TextView? = null
-    private var hudBodyText: TextView? = null
+    private var hudBodyText: EditText? = null
     private var orbGlowView: View? = null
     private var orbCoreView: View? = null
     private var orbPulseAnimator: ObjectAnimator? = null
@@ -106,8 +106,6 @@ class ForgeOverlayService : Service() {
     private var voiceEnabled = true
     private var hudVoiceToggleView: TextView? = null
     private var hudParams: WindowManager.LayoutParams? = null
-    private var hudInputRow: LinearLayout? = null
-    private var hudEditText: EditText? = null
     private var hudKeyboardBtn: TextView? = null
     private var isKeyboardOpen = false
     private var spokenUpTo = 0
@@ -358,19 +356,31 @@ class ForgeOverlayService : Service() {
                 setPadding(0, 0, 0, dp(8))
             }
 
-            val body = TextView(this).apply {
-                text = ""
+            val body = EditText(this).apply {
+                setText("")
+                hint = "Type command or message..."
+                setHintTextColor(Color.parseColor("#88CBD5E1"))
                 textSize = 19f
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
                 setShadowLayer(12f, 0f, 2f, Color.parseColor("#E6000000"))
+                background = null
+                setPadding(0, 0, 0, 0)
                 maxLines = 14
                 isVerticalScrollBarEnabled = false
+                isCursorVisible = false
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                imeOptions = EditorInfo.IME_ACTION_SEND
+                setHorizontallyScrolling(false)
                 setTextIsSelectable(true)
-                movementMethod = ScrollingMovementMethod()
+                setOnEditorActionListener { _, actionId, _ ->
+                    if (actionId == EditorInfo.IME_ACTION_SEND) {
+                        submitTypedHudText()
+                        true
+                    } else false
+                }
                 setOnTouchListener { _, event ->
                     if (event.action == MotionEvent.ACTION_DOWN) {
-                        // Allow native selection handles & Copy menu inside the floating HUD
                         val rootV = hudView
                         val p = hudParams
                         if (rootV != null && p != null && (p.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0) {
@@ -521,57 +531,6 @@ class ForgeOverlayService : Service() {
             root.addView(kbBtn, kbParams)
             hudKeyboardBtn = kbBtn
 
-            // Floating transparent input row shown when keyboard button is tapped
-            val inputRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                visibility = View.GONE
-                setPadding(dp(12), dp(6), dp(8), dp(6))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(18).toFloat()
-                    setColor(Color.parseColor("#CC0F172A"))
-                    setStroke(dp(1), Color.parseColor("#66FFFFFF"))
-                }
-            }
-            val editText = EditText(this).apply {
-                hint = "Type command or message..."
-                setHintTextColor(Color.parseColor("#99CBD5E1"))
-                setTextColor(Color.WHITE)
-                textSize = 15f
-                background = null
-                maxLines = 2
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-                imeOptions = EditorInfo.IME_ACTION_SEND
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                setOnEditorActionListener { _, actionId, _ ->
-                    if (actionId == EditorInfo.IME_ACTION_SEND) {
-                        submitTypedHudText()
-                        true
-                    } else false
-                }
-            }
-            val sendBtn = TextView(this).apply {
-                text = "Send"
-                textSize = 14f
-                setTextColor(Color.parseColor("#93C5FD"))
-                setPadding(dp(12), dp(6), dp(8), dp(6))
-                setOnClickListener { submitTypedHudText() }
-            }
-            inputRow.addView(editText)
-            inputRow.addView(sendBtn)
-            val inputParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            ).apply {
-                leftMargin = dp(20)
-                rightMargin = dp(20)
-                bottomMargin = dp(184)
-            }
-            root.addView(inputRow, inputParams)
-            hudInputRow = inputRow
-            hudEditText = editText
-
             // Minimal floating Voice On/Off switch in top-right corner
             val voiceToggle = TextView(this).apply {
                 text = if (voiceEnabled) "Voice: ON" else "Voice: OFF"
@@ -642,7 +601,7 @@ class ForgeOverlayService : Service() {
                 Gravity.TOP or Gravity.END
             ).apply {
                 topMargin = dp(46)
-                marginEnd = dp(104)
+                marginEnd = dp(112)
             }
             root.addView(copyPill, copyParams)
 
@@ -718,14 +677,16 @@ class ForgeOverlayService : Service() {
             hideHudKeyboard()
         } else {
             stopListening()
+            runCatching { tts?.stop() }
             val root = hudView ?: return
             val p = hudParams ?: return
-            val row = hudInputRow ?: return
-            val et = hudEditText ?: return
+            val et = hudBodyText ?: return
             isKeyboardOpen = true
             p.flags = p.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
             runCatching { windowManager.updateViewLayout(root, p) }
-            row.visibility = View.VISIBLE
+            hudStatusText?.text = "Type and tap Send"
+            et.setText("")
+            et.isCursorVisible = true
             et.requestFocus()
             mainHandler.postDelayed({
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
@@ -736,12 +697,12 @@ class ForgeOverlayService : Service() {
 
     private fun hideHudKeyboard() {
         isKeyboardOpen = false
-        val et = hudEditText
+        val et = hudBodyText
         if (et != null) {
+            et.isCursorVisible = false
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             imm.hideSoftInputFromWindow(et.windowToken, 0)
         }
-        hudInputRow?.visibility = View.GONE
         val root = hudView ?: return
         val p = hudParams ?: return
         p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -749,11 +710,12 @@ class ForgeOverlayService : Service() {
     }
 
     private fun submitTypedHudText() {
-        val text = hudEditText?.text?.toString()?.trim().orEmpty()
-        hudEditText?.setText("")
+        val text = hudBodyText?.text?.toString()?.trim().orEmpty()
         hideHudKeyboard()
         if (text.isNotEmpty()) {
             handleSpokenCommand(text)
+        } else {
+            updateHud("Hold to talk • Double-tap for hands-free", "Yes sir?")
         }
     }
 
@@ -770,8 +732,6 @@ class ForgeOverlayService : Service() {
             orbCoreView = null
             hudVoiceToggleView = null
             hudParams = null
-            hudInputRow = null
-            hudEditText = null
             hudKeyboardBtn = null
             isKeyboardOpen = false
         }
@@ -780,7 +740,7 @@ class ForgeOverlayService : Service() {
     private fun updateHud(status: String, body: String) {
         mainHandler.post {
             hudStatusText?.text = status
-            hudBodyText?.text = body
+            hudBodyText?.setText(body)
         }
     }
 
