@@ -14,6 +14,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.forgeai.app.core.ForgeViewModel
+import com.forgeai.app.overlay.ForgeOverlayService
 import com.forgeai.app.ui.components.BannerMessage
 import com.forgeai.app.ui.components.ConfirmActionDialog
 import com.forgeai.app.ui.screens.*
@@ -36,6 +37,26 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
     val state by viewModel.uiState.collectAsState()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
+    val handoffConv by ForgeOverlayService.handoffConvId.collectAsState()
+    val handoffTick by ForgeOverlayService.handoffFinishedTick.collectAsState()
+
+    LaunchedEffect(handoffConv) {
+        val cid = handoffConv
+        if (!cid.isNullOrBlank()) {
+            viewModel.selectConversation(cid)
+            navController.navigate(ForgeRoute.Chat.route) {
+                popUpTo(ForgeRoute.Dashboard.route) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+            ForgeOverlayService.handoffConvId.value = null
+        }
+    }
+    LaunchedEffect(handoffTick) {
+        if (handoffTick > 0L) {
+            state.activeConversationId?.let { viewModel.selectConversation(it) }
+        }
+    }
 
     val bottomItems = listOf(
         Triple(ForgeRoute.Dashboard, Icons.Filled.Home, "Home"),

@@ -47,6 +47,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -65,6 +66,11 @@ class ForgeOverlayService : Service() {
 
         private const val DOUBLE_TAP_MS = 320L
         private const val HOLD_THRESHOLD_MS = 220L
+
+        /** Shared handoff state when a long HUD reply hits the screen border and continues in Chat. */
+        val handoffConvId = MutableStateFlow<String?>(null)
+        val handoffLiveText = MutableStateFlow("")
+        val handoffFinishedTick = MutableStateFlow(0L)
 
         fun startBubble(ctx: Context) {
             val i = Intent(ctx, ForgeOverlayService::class.java).apply { action = ACTION_START_BUBBLE }
@@ -95,7 +101,11 @@ class ForgeOverlayService : Service() {
 
     private var bubbleView: View? = null
     private var hudView: View? = null
+    private var hudTextStack: LinearLayout? = null
     private var hudStatusText: TextView? = null
+    private var handedOffToChat = false
+    private var maxHudBodyHeightPx = 0
+    private var baseHudTopMarginPx = 0
     private var hudBodyText: EditText? = null
     private var orbGlowView: View? = null
     private var orbCoreView: View? = null
@@ -360,18 +370,19 @@ class ForgeOverlayService : Service() {
                 setText("")
                 hint = "Type command or message..."
                 setHintTextColor(Color.parseColor("#88CBD5E1"))
-                textSize = 19f
-                gravity = Gravity.CENTER
+                textSize = 18f
+                gravity = Gravity.CENTER_HORIZONTAL
                 setTextColor(Color.WHITE)
                 setShadowLayer(12f, 0f, 2f, Color.parseColor("#E6000000"))
                 background = null
                 setPadding(0, 0, 0, 0)
-                maxLines = 14
+                setSingleLine(false)
+                setHorizontallyScrolling(false)
+                maxLines = 40
+                setRawInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
+                imeOptions = EditorInfo.IME_ACTION_SEND
                 isVerticalScrollBarEnabled = false
                 isCursorVisible = false
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-                imeOptions = EditorInfo.IME_ACTION_SEND
-                setHorizontallyScrolling(false)
                 setTextIsSelectable(true)
                 setOnEditorActionListener { _, actionId, _ ->
                     if (actionId == EditorInfo.IME_ACTION_SEND) {
@@ -400,15 +411,21 @@ class ForgeOverlayService : Service() {
                 getSharedPreferences("forge_overlay_prefs", Context.MODE_PRIVATE)
                     .getInt("bubble_y", dp(240))
             }
-            val safeTop = anchorY.coerceIn(dp(72), (screenH - dp(280)).coerceAtLeast(dp(120)))
+            val topBorder = dp(86)
+            val bottomBorder = dp(188)
+            val safeTop = anchorY.coerceIn(topBorder, (screenH - bottomBorder - dp(120)).coerceAtLeast(topBorder))
+            baseHudTopMarginPx = safeTop
+            maxHudBodyHeightPx = (screenH - topBorder - bottomBorder - dp(36)).coerceAtLeast(dp(180))
             val textParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL
             ).apply {
                 topMargin = safeTop
+                bottomMargin = bottomBorder
             }
             root.addView(textStack, textParams)
+            hudTextStack = textStack
 
             // Glowing white floating mic orb in lower-middle screen
             val orbContainerSize = dp(128)
@@ -726,6 +743,7 @@ class ForgeOverlayService : Service() {
         hudView?.let {
             runCatching { windowManager.removeView(it) }
             hudView = null
+            hudTextStack = null
             hudStatusText = null
             hudBodyText = null
             orbGlowView = null
@@ -739,9 +757,51 @@ class ForgeOverlayService : Service() {
 
     private fun updateHud(status: String, body: String) {
         mainHandler.post {
+            if (handedOffToChat) return@post
             hudStatusText?.text = status
-            hudBodyText?.setText(body)
+            val et = hudBodyText ?: return@post
+            et.setText(body)
+
+            // Dynamically keep text inside screen borders (top 86dp .. bottom 188dp above orb)
+            val stack = hudTextStack
+            val lp = stack?.layoutParams as? FrameLayout.LayoutParams
+            val layout = et.layout
+            if (stack != null && lp != null && layout != null) {
+                val screenH = resources.displayMetrics.heightPixels
+                val topBorder = dp(86)
+                val bottomBorder = dp(188)
+                val neededH = layout.height + dp(32)
+                val availableBelowBase = screenH - baseHudTopMarginPx - bottomBorder
+                val targetTop = if (neededH > availableBelowBase) {
+                    (screenH - bottomBorder - neededH).coerceAtLeast(topBorder)
+                } else {
+                    baseHudTopMarginPx
+                }
+                if (lp.topMargin != targetTop) {
+                    lp.topMargin = targetTop
+                    stack.layoutParams = lp
+                }
+
+                // If reply hits the full safe screen border during generation -> open Forge Chat & finish writing there
+                if (isGenerating && maxHudBodyHeightPx > 0 && layout.height > maxHudBodyHeightPx) {
+                    handoffToForgeChat(body)
+                }
+            }
         }
+    }
+
+    private fun handoffToForgeChat(currentText: String) {
+        if (handedOffToChat) return
+        handedOffToChat = true
+        val cid = overlayConvId
+        handoffLiveText.value = currentText
+        handoffConvId.value = cid
+        removeHud()
+        showBubble()
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        runCatching { startActivity(intent) }
     }
 
     private fun updateVoiceToggleVisual() {
@@ -1023,6 +1083,7 @@ class ForgeOverlayService : Service() {
 
             val acc = StringBuilder(256)
             var lastHudPushMs = 0L
+            handedOffToChat = false
             spokenUpTo = 0
             lastSpeakFlushMs = 0L
             runCatching { tts?.stop() }
@@ -1037,7 +1098,11 @@ class ForgeOverlayService : Service() {
                             lastHudPushMs = now
                             val clean = stripThink(acc.toString())
                             if (clean.isNotEmpty()) {
-                                updateHud("", clean)
+                                if (handedOffToChat) {
+                                    handoffLiveText.value = clean
+                                } else {
+                                    updateHud("", clean)
+                                }
                                 maybeFlushStreamingSpeech(clean, isFinal = false)
                             }
                         }
@@ -1050,11 +1115,23 @@ class ForgeOverlayService : Service() {
             val ok = runCatching { JSONObject(raw).optBoolean("ok") }.getOrDefault(false)
             if (ok) {
                 val finalAnswer = stripThink(acc.toString()).ifEmpty { "Done." }
-                updateHud("Hold to talk • Double-tap for hands-free", finalAnswer)
+                if (handedOffToChat) {
+                    handoffLiveText.value = ""
+                    handoffFinishedTick.value = System.currentTimeMillis()
+                    handedOffToChat = false
+                } else {
+                    updateHud("Hold to talk • Double-tap for hands-free", finalAnswer)
+                }
                 maybeFlushStreamingSpeech(finalAnswer, isFinal = true)
             } else {
                 val err = runCatching { JSONObject(raw).optString("error") }.getOrDefault("Error")
-                updateHud("Error", err)
+                if (handedOffToChat) {
+                    handoffLiveText.value = ""
+                    handoffFinishedTick.value = System.currentTimeMillis()
+                    handedOffToChat = false
+                } else {
+                    updateHud("Error", err)
+                }
             }
         }
     }
