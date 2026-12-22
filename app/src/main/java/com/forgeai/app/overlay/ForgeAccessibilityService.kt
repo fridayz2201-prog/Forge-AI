@@ -71,18 +71,35 @@ class ForgeAccessibilityService : AccessibilityService() {
      * Schedules clicking the first video result after Brave loads m.youtube.com/results.
      * Retries up to 5 times while the page finishes loading.
      */
-    fun scheduleClickFirstYouTubeVideo(initialDelayMs: Long = 2400L) {
+    fun scheduleClickFirstYouTubeVideo(initialDelayMs: Long = 2800L) {
         cancelPendingYouTubeClick()
-        var attemptsLeft = 5
+        var attemptsLeft = 4
+        var didTapOnce = false
         val r = object : Runnable {
             override fun run() {
-                if (tryClickFirstYouTubeVideo()) {
+                val root = rootInActiveWindow
+                val pkg = root?.packageName?.toString().orEmpty()
+                val onBrave = pkg.contains("brave", ignoreCase = true)
+                val stillOnResults = hasNodeText(listOf("results?search_query=", "search_query="))
+
+                if (didTapOnce && onBrave && !stillOnResults) {
+                    // Already navigated away from search results -> video is playing!
                     pendingYtRunnable = null
                     return
                 }
+
+                if (onBrave || attemptsLeft <= 2) {
+                    val w = resources.displayMetrics.widthPixels.toFloat()
+                    val h = resources.displayMetrics.heightPixels.toFloat()
+                    // Real finger-style tap dead-center on the first m.youtube.com/results thumbnail
+                    val tapY = if (!didTapOnce) h * 0.28f else h * 0.32f
+                    tapAt(w * 0.50f, tapY)
+                    didTapOnce = true
+                }
+
                 attemptsLeft -= 1
                 if (attemptsLeft > 0) {
-                    handler.postDelayed(this, 900L)
+                    handler.postDelayed(this, 1300L)
                 } else {
                     pendingYtRunnable = null
                 }
@@ -95,67 +112,6 @@ class ForgeAccessibilityService : AccessibilityService() {
     private fun cancelPendingYouTubeClick() {
         pendingYtRunnable?.let { handler.removeCallbacks(it) }
         pendingYtRunnable = null
-    }
-
-    private fun tryClickFirstYouTubeVideo(): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val screenH = resources.displayMetrics.heightPixels
-        val screenW = resources.displayMetrics.widthPixels
-        val minTop = (screenH * 0.16f).toInt()
-        val maxBottom = (screenH * 0.85f).toInt()
-
-        val skipLabels = setOf(
-            "home", "shorts", "subscriptions", "library", "you",
-            "search", "filters", "sign in", "menu", "more",
-            "cancel", "clear", "open app", "use app", "brave"
-        )
-
-        var bestNode: AccessibilityNodeInfo? = null
-        var bestRect: Rect? = null
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-
-        while (queue.isNotEmpty()) {
-            val node = queue.removeFirst()
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { queue.add(it) }
-            }
-
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            val widthOk = rect.width() >= (screenW * 0.40f).toInt()
-            val heightOk = rect.height() >= 70 && rect.height() <= (screenH * 0.50f).toInt()
-            val posOk = rect.top >= minTop && rect.top <= maxBottom
-            if (!widthOk || !heightOk || !posOk) continue
-
-            val label = (node.text?.toString() ?: node.contentDescription?.toString() ?: "").trim()
-            val lower = label.lowercase()
-            if (lower in skipLabels) continue
-
-            val isClickable = node.isClickable
-            val hasTitleLikeText = label.length >= 12
-            val isVideoCandidate = (isClickable && hasTitleLikeText) ||
-                (isClickable && rect.width() >= (screenW * 0.70f).toInt() && rect.height() >= 140)
-
-            if (isVideoCandidate) {
-                if (bestRect == null || rect.top < bestRect.top) {
-                    bestNode = node
-                    bestRect = rect
-                }
-            }
-        }
-
-        if (bestNode != null && bestRect != null) {
-            val clicked = bestNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            if (clicked) return true
-            return tapAt(bestRect.centerX().toFloat(), bestRect.centerY().toFloat())
-        }
-
-        // Fallback: tap the upper-middle first video thumbnail region if the page is loaded in WebView
-        if (root.packageName?.toString()?.contains("brave", ignoreCase = true) == true) {
-            return tapAt(screenW * 0.50f, screenH * 0.34f)
-        }
-        return false
     }
 
     private fun tapAt(x: Float, y: Float): Boolean {

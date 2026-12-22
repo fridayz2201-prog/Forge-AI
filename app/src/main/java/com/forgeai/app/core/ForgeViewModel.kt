@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import com.forgeai.app.overlay.CommandResult
+import com.forgeai.app.overlay.ForgeCommandRouter
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,6 +27,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
         getApplication<Application>().getSharedPreferences("forge_local_memory", Context.MODE_PRIVATE)
     }
     private val memoryVault by lazy { ForgeMemoryVault(getApplication()) }
+    private var lastChatUserQuery: String = "" 
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -555,6 +558,28 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
         if (clean.isEmpty() || !ForgeNative.isLoaded) return
         viewModelScope.launch(Dispatchers.IO) {
           try {
+            // Run ALL Forge voice/app commands inside Chat mode too (Play YT, Brave, Mi Music, Auto Scroll, Alarm, ChatGPT, etc.)
+            var promptText = clean
+            when (val cmd = ForgeCommandRouter.tryExecute(getApplication(), clean, lastChatUserQuery)) {
+                is CommandResult.Handled -> {
+                    val now = System.currentTimeMillis()
+                    _uiState.update {
+                        it.copy(
+                            messages = it.messages +
+                                ChatMessage(id = "cmd-u-$now", role = "user", content = clean) +
+                                ChatMessage(id = "cmd-a-${now + 1}", role = "assistant", content = cmd.message)
+                        )
+                    }
+                    return@launch
+                }
+                is CommandResult.PromptRewrite -> {
+                    promptText = cmd.promptForLlm
+                }
+                is CommandResult.None -> {
+                    lastChatUserQuery = clean
+                }
+            }
+
             var convId = _uiState.value.activeConversationId
             if (convId == null) {
                 val created = parseOkDataObject(
@@ -601,9 +626,9 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
             // Recall top matching memories (~1-5 ms); auto-capture runs AFTER generation so TTFT stays instant
             val recalled = runCatching { memoryVault.recallRelevant(clean) }.getOrDefault(emptyList())
             val promptWithMem = if (recalled.isNotEmpty()) {
-                "${ForgeMemoryVault.MEM_TAG_START} ${recalled.joinToString("; ")}${ForgeMemoryVault.MEM_TAG_END} $clean"
+                "${ForgeMemoryVault.MEM_TAG_START} ${recalled.joinToString("; ")}${ForgeMemoryVault.MEM_TAG_END} $promptText"
             } else {
-                clean
+                promptText
             }
 
             // O(N) StringBuilder + 60ms UI throttle so Compose doesn't fight llama.cpp for Cortex-A76 CPU time
