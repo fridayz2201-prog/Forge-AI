@@ -10,11 +10,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.forgeai.app.core.ForgeViewModel
+import com.forgeai.app.music.ForgeMusicLibrary
+import com.forgeai.app.music.ForgeMusicService
 import com.forgeai.app.overlay.ForgeOverlayService
 import com.forgeai.app.ui.components.BannerMessage
 import com.forgeai.app.ui.components.ConfirmActionDialog
@@ -27,6 +30,7 @@ sealed class ForgeRoute(val route: String, val label: String) {
     data object DownloadModel : ForgeRoute("download", "Download")
     data object ModelDetails : ForgeRoute("details", "Details")
     data object Chat : ForgeRoute("chat", "Chat")
+    data object Music : ForgeRoute("music", "Music")
     data object Benchmark : ForgeRoute("benchmark", "Bench")
     data object Storage : ForgeRoute("storage", "Storage")
     data object Settings : ForgeRoute("settings", "Settings")
@@ -41,6 +45,13 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
     val handoffConv by ForgeOverlayService.handoffConvId.collectAsState()
     val handoffLive by ForgeOverlayService.handoffLiveText.collectAsState()
     val handoffTick by ForgeOverlayService.handoffFinishedTick.collectAsState()
+    val musicPlayback by ForgeMusicService.playback.collectAsState()
+    val appCtx = LocalContext.current
+    LaunchedEffect(Unit) {
+        if (ForgeMusicLibrary.hasAudioPermission(appCtx) && ForgeMusicLibrary.state.value.songs.isEmpty()) {
+            ForgeMusicLibrary.scan(appCtx)
+        }
+    }
 
     LaunchedEffect(handoffLive) {
         if (handoffLive.isNotEmpty()) {
@@ -71,6 +82,7 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
         Triple(ForgeRoute.Dashboard, Icons.Filled.Home, "Home"),
         Triple(ForgeRoute.Library, Icons.Filled.FolderCopy, "Models"),
         Triple(ForgeRoute.Chat, Icons.Filled.Chat, "Chat"),
+        Triple(ForgeRoute.Music, Icons.Filled.MusicNote, "Music"),
         Triple(ForgeRoute.Benchmark, Icons.Filled.Speed, "Bench"),
         Triple(ForgeRoute.Settings, Icons.Filled.Settings, "Settings")
     )
@@ -88,7 +100,20 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
 
     Scaffold(
         bottomBar = {
-            NavigationBar {
+            Column {
+                if (musicPlayback.currentTrack != null && currentRoute != ForgeRoute.Music.route) {
+                    MiniPlayerBar(
+                        playback = musicPlayback,
+                        onOpenPlayer = {
+                            navController.navigate(ForgeRoute.Music.route) {
+                                popUpTo(ForgeRoute.Dashboard.route) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
+                    )
+                }
+                NavigationBar {
                 bottomItems.forEach { (dest, icon, label) ->
                     NavigationBarItem(
                         selected = currentRoute == dest.route,
@@ -102,6 +127,7 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
                         icon = { Icon(icon, contentDescription = label) },
                         label = { Text(label) }
                     )
+                    }
                 }
             }
         }
@@ -163,6 +189,9 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
                         },
                         onGoToChat = { navController.navigate(ForgeRoute.Chat.route) }
                     )
+                }
+                composable(ForgeRoute.Music.route) {
+                    MusicPlayerScreen()
                 }
                 composable(ForgeRoute.Chat.route) {
                     ChatScreen(

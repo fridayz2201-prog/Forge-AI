@@ -13,6 +13,8 @@ import android.provider.Browser
 import android.provider.CalendarContract
 import android.provider.Settings
 import android.view.KeyEvent
+import com.forgeai.app.music.ForgeMusicLibrary
+import com.forgeai.app.music.ForgeMusicService
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -153,26 +155,61 @@ object ForgeCommandRouter {
             return openSafe(ctx, i, "Opening SMS draft.")
         }
 
-        // ---- 9. Media Playback (#6) ----
+        // ---- 9. Media Playback (FORGE Music built-in first, Mi Music fallback) ----
         if (lower in listOf("pause", "pause music", "stop music")) {
+            val music = ForgeMusicService.instance
+            if (music != null && ForgeMusicService.playback.value.currentTrack != null) {
+                music.pause()
+                return CommandResult.Handled("Paused.")
+            }
             sendMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PAUSE)
             return CommandResult.Handled("Paused.")
         }
         if (lower in listOf("play any music", "play random music", "shuffle music", "play shuffle music", "play my music")) {
+            val songs = ForgeMusicLibrary.state.value.songs
+            if (songs.isNotEmpty()) {
+                ForgeMusicService.playQueue(ctx, songs, (0 until songs.size).random(), shuffle = true)
+                return CommandResult.Handled("Shuffling your offline music in FORGE.", speak = true, dismissHud = true)
+            }
             return openMiMusicAndPlay(ctx, shuffle = true)
         }
         if (lower in listOf("play music", "resume music", "play song", "open music")) {
+            val music = ForgeMusicService.instance
+            if (music != null && ForgeMusicService.playback.value.currentTrack != null && lower != "open music") {
+                music.resume()
+                return CommandResult.Handled("Resumed music.")
+            }
+            val songs = ForgeMusicLibrary.state.value.songs
+            if (songs.isNotEmpty()) {
+                ForgeMusicService.playQueue(ctx, songs, 0, shuffle = false)
+                return CommandResult.Handled("Playing your offline music in FORGE.", speak = true, dismissHud = true)
+            }
             return openMiMusicAndPlay(ctx, shuffle = false)
         }
         if (lower in listOf("play", "resume")) {
+            val music = ForgeMusicService.instance
+            if (music != null && ForgeMusicService.playback.value.currentTrack != null) {
+                music.resume()
+                return CommandResult.Handled("Playing.")
+            }
             sendMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY)
             return CommandResult.Handled("Playing.")
         }
         if (lower in listOf("next", "next song", "skip", "skip song", "next track")) {
+            val music = ForgeMusicService.instance
+            if (music != null && ForgeMusicService.playback.value.currentTrack != null) {
+                music.next()
+                return CommandResult.Handled("Skipped to next song.")
+            }
             sendMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_NEXT)
             return CommandResult.Handled("Skipped to next song.")
         }
         if (lower in listOf("previous", "previous song", "last song", "back song")) {
+            val music = ForgeMusicService.instance
+            if (music != null && ForgeMusicService.playback.value.currentTrack != null) {
+                music.previous()
+                return CommandResult.Handled("Previous song.")
+            }
             sendMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
             return CommandResult.Handled("Previous song.")
         }
@@ -282,6 +319,19 @@ object ForgeCommandRouter {
             playYtRegex.find(text)?.let { m ->
                 val q = m.groupValues[1].trim().trim('"', '\'')
                 if (q.isNotEmpty()) {
+                    if (!lower.contains("youtube") && !lower.contains("brave")) {
+                        val localMatch = ForgeMusicLibrary.findLocalSongByQuery(q)
+                        if (localMatch != null) {
+                            val songs = ForgeMusicLibrary.state.value.songs
+                            val idx = songs.indexOfFirst { it.id == localMatch.id }.coerceAtLeast(0)
+                            ForgeMusicService.playQueue(ctx, songs, idx, shuffle = false)
+                            return CommandResult.Handled(
+                                "Playing ${localMatch.title} offline.",
+                                speak = true,
+                                dismissHud = true
+                            )
+                        }
+                    }
                     val enc = URLEncoder.encode(q, "UTF-8")
                     val wantsAutoPlay = lower.startsWith("play ") || lower.startsWith("open youtube and play") || lower.startsWith("open youtube play")
                     val res = openInBrave(
