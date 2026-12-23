@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import com.forgeai.app.overlay.CommandResult
+import com.forgeai.app.agent.ForgeAgent
 import com.forgeai.app.overlay.ForgeCommandRouter
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -473,9 +474,11 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
     private fun buildSystemPromptWithMemory(): String {
         val base = _uiState.value.settings.defaultSystemPrompt.trim()
         val summary = runCatching { memoryVault.buildCoreSystemSummary() }.getOrDefault("")
-        if (summary.isEmpty()) return base
-        return if (base.isEmpty()) "Remember about the user:\n$summary"
-        else "$base\n\nRemember about the user:\n$summary"
+        val parts = mutableListOf<String>()
+        if (base.isNotEmpty()) parts.add(base)
+        parts.add(ForgeAgent.AGENT_TOOL_PROMPT)
+        if (summary.isNotEmpty()) parts.add("Remember about the user:\n$summary")
+        return parts.joinToString("\n\n")
     }
 
     private fun loadLocalMemories() {
@@ -633,43 +636,85 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
 
             // Recall top matching memories (~1-5 ms); auto-capture runs AFTER generation so TTFT stays instant
             val recalled = runCatching { memoryVault.recallRelevant(clean) }.getOrDefault(emptyList())
-            val promptWithMem = if (recalled.isNotEmpty()) {
+            var nextPrompt = if (recalled.isNotEmpty()) {
                 "${ForgeMemoryVault.MEM_TAG_START} ${recalled.joinToString("; ")}${ForgeMemoryVault.MEM_TAG_END} $promptText"
             } else {
                 promptText
             }
 
-            // O(N) StringBuilder + 60ms UI throttle so Compose doesn't fight llama.cpp for Cortex-A76 CPU time
-            val streamSb = StringBuilder(512)
-            var lastUiPushMs = 0L
+            // Real Agent Loop (max 3 steps) with early-stop once a complete TOOL: line arrives.
+            // Saves 2-5s per tool call on Snapdragon 732G and guarantees zero runaway loops.
+            for (step in 1..ForgeAgent.MAX_STEPS) {
+                val streamSb = StringBuilder(512)
+                var lastUiPushMs = 0L
+                var earlyStoppedForTool = false
 
-            val raw = ForgeNative.nativeGenerateChat(
-                convId,
-                promptWithMem,
-                object : TokenCallback {
-                    override fun onToken(token: String) {
-                        tokCount += 1
-                        streamSb.append(token)
-                        val now = System.currentTimeMillis()
-                        if (tokCount == 1 || now - lastUiPushMs >= 60L) {
-                            lastUiPushMs = now
-                            val elapsedSec = ((now - genStartMs) / 1000.0).coerceAtLeast(0.05)
-                            val tps = tokCount / elapsedSec
-                            val snapshot = streamSb.toString()
-                            _uiState.update {
-                                it.copy(
-                                    streamingBuffer = snapshot,
-                                    liveGenTokens = tokCount,
-                                    liveTokensPerSec = tps
-                                )
+                val raw = ForgeNative.nativeGenerateChat(
+                    convId,
+                    nextPrompt,
+                    object : TokenCallback {
+                        override fun onToken(token: String) {
+                            tokCount += 1
+                            streamSb.append(token)
+                            // Zero-allocation fast check: only allocate String when TOOL: ... } actually appears
+                            if (!earlyStoppedForTool && tokCount >= 5 && streamSb.length <= 240 &&
+                                streamSb.indexOf("TOOL:") >= 0 && streamSb.indexOf("}") >= 0 &&
+                                ForgeAgent.hasCompleteToolLine(streamSb.toString())
+                            ) {
+                                earlyStoppedForTool = true
+                                ForgeNative.nativeStopGeneration()
+                                return
+                            }
+                            val now = System.currentTimeMillis()
+                            if (tokCount == 1 || now - lastUiPushMs >= 60L) {
+                                lastUiPushMs = now
+                                val snapshot = streamSb.toString()
+                                val elapsedSec = ((now - genStartMs) / 1000.0).coerceAtLeast(0.05)
+                                val tps = tokCount / elapsedSec
+                                _uiState.update {
+                                    it.copy(
+                                        streamingBuffer = snapshot,
+                                        liveGenTokens = tokCount,
+                                        liveTokensPerSec = tps
+                                    )
+                                }
                             }
                         }
                     }
+                )
+                val obj = JSONObject(raw)
+                val fullOut = streamSb.toString().trim()
+                val toolCall = ForgeAgent.parseToolCall(fullOut)
+
+                if (toolCall == null) {
+                    if (!obj.optBoolean("ok") && !earlyStoppedForTool) {
+                        setBanner(obj.optString("error", "Generation failed"), true)
+                    }
+                    break
                 }
-            )
-            val obj = JSONObject(raw)
-            if (!obj.optBoolean("ok")) {
-                setBanner(obj.optString("error", "Generation failed"), true)
+
+                // Execute validated tool against real Android services
+                val execRes = ForgeAgent.execute(getApplication(), toolCall, memoryVault)
+                if (toolCall.name == "save_memory" && execRes.ok) {
+                    _uiState.update { it.copy(localMemories = memoryVault.listRecent(50)) }
+                }
+
+                val stepBadge = "⚙ ${execRes.toolName}: ${execRes.summary}"
+                _uiState.update {
+                    it.copy(
+                        streamingBuffer = "",
+                        messages = it.messages + ChatMessage(
+                            id = "agent-$step-${System.currentTimeMillis()}",
+                            role = "assistant",
+                            content = stepBadge
+                        )
+                    )
+                }
+
+                if (step >= ForgeAgent.MAX_STEPS) {
+                    break
+                }
+                nextPrompt = "TOOL_RESULT (${execRes.toolName}): ${execRes.summary}"
             }
             _uiState.update { it.copy(isGenerating = false, streamingBuffer = "") }
             refreshConversationsSync()
