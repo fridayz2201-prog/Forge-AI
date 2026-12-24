@@ -50,6 +50,8 @@ object ForgeMusicLibrary {
     private const val KEY_PREF_SHUFFLE = "pref_shuffle"
     private const val KEY_PREF_REPEAT = "pref_repeat"
     private const val KEY_PREF_SPEED = "pref_speed"
+    private const val KEY_DRIVER_MODE = "pref_driver_mode"
+    private const val KEY_DRIVER_VOL = "pref_driver_vol_pct"
 
     private val LRC_TAG_REGEX = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?]""")
 
@@ -115,6 +117,16 @@ object ForgeMusicLibrary {
     fun loadSpeedPref(ctx: Context): Float = prefs(ctx).getFloat(KEY_PREF_SPEED, 1.0f).coerceIn(0.5f, 2.0f)
     fun saveSpeedPref(ctx: Context, speed: Float) {
         prefs(ctx).edit().putFloat(KEY_PREF_SPEED, speed.coerceIn(0.5f, 2.0f)).apply()
+    }
+
+    fun loadDriverModePref(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_DRIVER_MODE, false)
+    fun saveDriverModePref(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_DRIVER_MODE, enabled).apply()
+    }
+
+    fun loadDriverVolumePref(ctx: Context): Int = prefs(ctx).getInt(KEY_DRIVER_VOL, 30).coerceIn(5, 100)
+    fun saveDriverVolumePref(ctx: Context, pct: Int) {
+        prefs(ctx).edit().putInt(KEY_DRIVER_VOL, pct.coerceIn(5, 100)).apply()
     }
 
     suspend fun scan(ctx: Context): MusicLibrarySnapshot = withContext(Dispatchers.IO) {

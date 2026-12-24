@@ -78,7 +78,9 @@ data class PlaybackState(
     val queueIndex: Int = -1,
     val sleepTimerEndMs: Long = 0L,
     val sleepEndOfTrack: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val driverModeEnabled: Boolean = false,
+    val driverTargetVolumePct: Int = 30
 )
 
 fun formatDuration(ms: Long): String {

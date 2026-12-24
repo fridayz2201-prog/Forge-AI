@@ -134,7 +134,7 @@ fun MiniPlayerBar(
 }
 
 @Composable
-fun MusicPlayerScreen() {
+fun MusicPlayerScreen(aiModelLoaded: Boolean = false, onUnloadAi: () -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val library by ForgeMusicLibrary.state.collectAsState()
@@ -166,6 +166,7 @@ fun MusicPlayerScreen() {
     }
 
     LaunchedEffect(Unit) {
+        ForgeMusicService.loadDriverStateIntoFlow(ctx)
         if (ForgeMusicLibrary.hasAudioPermission(ctx) && library.songs.isEmpty() && !library.isScanning) {
             ForgeMusicLibrary.scan(ctx)
         } else if (!ForgeMusicLibrary.hasAudioPermission(ctx)) {
@@ -202,11 +203,94 @@ fun MusicPlayerScreen() {
                         color = MaterialTheme.colorScheme.secondary
                     )
                 }
+                if (aiModelLoaded) {
+                    TextButton(
+                        onClick = onUnloadAi,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text(
+                            "Free AI RAM",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                }
                 IconButton(
                     onClick = { scope.launch { ForgeMusicLibrary.scan(ctx) } },
                     enabled = !library.isScanning
                 ) {
                     Icon(Icons.Filled.Refresh, contentDescription = "Rescan songs")
+                }
+            }
+
+            // Compact Driver Mode control (restores target volume 1s after delivery app notif spikes)
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = if (playback.driverModeEnabled) Color(0xFF142A24) else MaterialTheme.colorScheme.surface
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.TwoWheeler,
+                            contentDescription = null,
+                            tint = if (playback.driverModeEnabled) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (playback.driverModeEnabled) {
+                                    "Driver Mode ON • Lock ${playback.driverTargetVolumePct}%"
+                                } else {
+                                    "Driver Mode"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Resets volume 1s after delivery app notif spikes",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            )
+                        }
+                        Switch(
+                            checked = playback.driverModeEnabled,
+                            onCheckedChange = { ForgeMusicService.setDriverMode(ctx, it) }
+                        )
+                    }
+                    if (playback.driverModeEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.VolumeDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Slider(
+                                value = playback.driverTargetVolumePct.toFloat(),
+                                onValueChange = {
+                                    ForgeMusicService.setDriverTargetVolume(ctx, it.toInt())
+                                },
+                                valueRange = 5f..100f,
+                                modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                            )
+                            Text(
+                                text = "${playback.driverTargetVolumePct}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
                 }
             }
 

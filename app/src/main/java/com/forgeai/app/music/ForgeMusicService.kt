@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -24,6 +25,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import com.forgeai.app.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,6 +62,46 @@ class ForgeMusicService : Service() {
         val playback: StateFlow<PlaybackState> = _playback.asStateFlow()
 
         private val uiVisibleCount = AtomicInteger(0)
+
+        fun loadDriverStateIntoFlow(ctx: Context) {
+            val enabled = ForgeMusicLibrary.loadDriverModePref(ctx)
+            val pct = ForgeMusicLibrary.loadDriverVolumePref(ctx)
+            _playback.value = _playback.value.copy(
+                driverModeEnabled = enabled,
+                driverTargetVolumePct = pct
+            )
+        }
+
+        fun setDriverMode(ctx: Context, enabled: Boolean) {
+            val appCtx = ctx.applicationContext
+            ForgeMusicLibrary.saveDriverModePref(appCtx, enabled)
+            val pct = ForgeMusicLibrary.loadDriverVolumePref(appCtx)
+            _playback.value = _playback.value.copy(driverModeEnabled = enabled, driverTargetVolumePct = pct)
+            val inst = instance
+            if (inst != null) {
+                inst.applyDriverModeObserver(enabled)
+                if (enabled) inst.applyTargetVolumeNow(pct)
+            } else if (enabled) {
+                val i = Intent(appCtx, ForgeMusicService::class.java)
+                runCatching { appCtx.startService(i) }
+            }
+        }
+
+        fun setDriverTargetVolume(ctx: Context, pct: Int) {
+            val safe = pct.coerceIn(5, 100)
+            val appCtx = ctx.applicationContext
+            ForgeMusicLibrary.saveDriverVolumePref(appCtx, safe)
+            _playback.value = _playback.value.copy(driverTargetVolumePct = safe)
+            val inst = instance
+            if (inst != null && _playback.value.driverModeEnabled) {
+                inst.applyTargetVolumeNow(safe)
+            } else if (_playback.value.driverModeEnabled) {
+                val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                val targetIdx = ((max * safe) / 100f).toInt().coerceIn(0, max)
+                runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, 0) }
+            }
+        }
 
         fun setUiVisible(visible: Boolean) {
             val count = if (visible) {
@@ -104,6 +146,33 @@ class ForgeMusicService : Service() {
     private var pausedByFocusLoss = false
     private var needsAudioRebuild = false
     private var consecutiveErrors = 0
+    private var driverObserverRegistered = false
+    @Volatile private var isRestoringVolume = false
+
+    private val driverRestoreRunnable = Runnable {
+        val cur = _playback.value
+        if (!cur.driverModeEnabled) return@Runnable
+        val am = audioManager ?: return@Runnable
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) return@Runnable
+        val targetIdx = ((max * cur.driverTargetVolumePct) / 100f).toInt().coerceIn(0, max)
+        val nowIdx = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        if (nowIdx > targetIdx) {
+            isRestoringVolume = true
+            runCatching {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, 0)
+            }
+            handler.postDelayed({ isRestoringVolume = false }, 250L)
+        }
+    }
+
+    private val driverVolumeObserver = object : ContentObserver(handler) {
+        override fun onChange(selfChange: Boolean) {
+            super.onChange(selfChange)
+            if (isRestoringVolume || !_playback.value.driverModeEnabled) return
+            scheduleDriverVolumeCheck()
+        }
+    }
     private var originalQueue: List<Track> = emptyList()
 
     private val handler = Handler(Looper.getMainLooper())
@@ -171,11 +240,16 @@ class ForgeMusicService : Service() {
         registerNoisyReceiver()
 
         // Restore persisted playback preferences
+        val driverOn = ForgeMusicLibrary.loadDriverModePref(applicationContext)
+        val driverVol = ForgeMusicLibrary.loadDriverVolumePref(applicationContext)
         _playback.value = _playback.value.copy(
             shuffle = ForgeMusicLibrary.loadShufflePref(applicationContext),
             repeatMode = ForgeMusicLibrary.loadRepeatPref(applicationContext),
-            speed = ForgeMusicLibrary.loadSpeedPref(applicationContext)
+            speed = ForgeMusicLibrary.loadSpeedPref(applicationContext),
+            driverModeEnabled = driverOn,
+            driverTargetVolumePct = driverVol
         )
+        applyDriverModeObserver(driverOn)
 
         // Immediately enter foreground on cold start so Android 12+ never throws FGS timeout
         val pQueue = pendingQueue
@@ -211,6 +285,8 @@ class ForgeMusicService : Service() {
     override fun onDestroy() {
         handler.removeCallbacks(tickRunnable)
         handler.removeCallbacks(sleepRunnable)
+        handler.removeCallbacks(driverRestoreRunnable)
+        applyDriverModeObserver(false)
         releasePlayer()
         abandonAudioFocus()
         unregisterNoisyReceiver()
@@ -218,6 +294,43 @@ class ForgeMusicService : Service() {
         mediaSession = null
         if (instance === this) instance = null
         super.onDestroy()
+    }
+
+    fun onDriverNotificationDetected() {
+        if (!_playback.value.driverModeEnabled) return
+        scheduleDriverVolumeCheck()
+    }
+
+    private fun scheduleDriverVolumeCheck() {
+        handler.removeCallbacks(driverRestoreRunnable)
+        // Restore target volume exactly 1 second after notification / volume spike
+        handler.postDelayed(driverRestoreRunnable, 1000L)
+    }
+
+    private fun applyTargetVolumeNow(pct: Int) {
+        val am = audioManager ?: return
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val targetIdx = ((max * pct.coerceIn(5, 100)) / 100f).toInt().coerceIn(0, max)
+        isRestoringVolume = true
+        runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, 0) }
+        handler.postDelayed({ isRestoringVolume = false }, 250L)
+    }
+
+    private fun applyDriverModeObserver(enable: Boolean) {
+        if (enable && !driverObserverRegistered) {
+            runCatching {
+                contentResolver.registerContentObserver(
+                    Settings.System.CONTENT_URI,
+                    true,
+                    driverVolumeObserver
+                )
+                driverObserverRegistered = true
+            }
+        } else if (!enable && driverObserverRegistered) {
+            handler.removeCallbacks(driverRestoreRunnable)
+            runCatching { contentResolver.unregisterContentObserver(driverVolumeObserver) }
+            driverObserverRegistered = false
+        }
     }
 
     private fun onUiVisibilityChanged(anyVisible: Boolean) {

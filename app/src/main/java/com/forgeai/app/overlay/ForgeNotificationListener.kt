@@ -3,6 +3,7 @@ package com.forgeai.app.overlay
 import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import com.forgeai.app.music.ForgeMusicService
 
 /**
  * Optional Notification Listener solely for the "what did I miss?" voice command.
@@ -19,6 +20,13 @@ class ForgeNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         instance = this
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        super.onNotificationPosted(sbn)
+        if (sbn != null && sbn.packageName != packageName) {
+            ForgeMusicService.instance?.onDriverNotificationDetected()
+        }
     }
 
     override fun onListenerDisconnected() {
