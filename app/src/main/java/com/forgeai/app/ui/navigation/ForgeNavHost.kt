@@ -191,7 +191,10 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
                     )
                 }
                 composable(ForgeRoute.Music.route) {
-                    MusicPlayerScreen()
+                    MusicPlayerScreen(
+                        aiModelLoaded = state.dashboard.loadedModelId != null,
+                        onUnloadAi = { viewModel.unloadModel() }
+                    )
                 }
                 composable(ForgeRoute.Chat.route) {
                     ChatScreen(
@@ -201,7 +204,9 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
                         onNewChat = { viewModel.newConversation() },
                         onSwitchChat = { viewModel.switchConversation(it) },
                         onClearAll = { viewModel.clearAllConversations() },
-                        onExport = { viewModel.exportConversation(it) }
+                        onExport = { viewModel.exportConversation(it) },
+                        onConfirmAgentTool = { viewModel.confirmPendingAgentTool() },
+                        onCancelAgentTool = { viewModel.cancelPendingAgentTool() }
                     )
                 }
                 composable(ForgeRoute.Benchmark.route) {

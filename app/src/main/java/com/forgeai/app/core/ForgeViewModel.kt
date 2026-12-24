@@ -695,7 +695,21 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                     break
                 }
 
-                // Execute validated tool against real Android services
+                // Upgrade #3: Two-tier safety gate — pause and ask Allow/Cancel for risky tools
+                if (ForgeAgent.isRisky(toolCall)) {
+                    pendingAgentToolCall = toolCall
+                    val desc = ForgeAgent.describeForConfirm(toolCall)
+                    _uiState.update {
+                        it.copy(
+                            isGenerating = false,
+                            streamingBuffer = "",
+                            pendingAgentToolLabel = desc
+                        )
+                    }
+                    break
+                }
+
+                // Execute validated safe tool against real Android services
                 val execRes = ForgeAgent.execute(getApplication(), toolCall, memoryVault)
                 if (toolCall.name == "save_memory" && execRes.ok) {
                     _uiState.update { it.copy(localMemories = memoryVault.listRecent(50)) }
@@ -738,6 +752,42 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
             _uiState.update { it.copy(isGenerating = false, streamingBuffer = "") }
             setBanner("Chat error: ${t.javaClass.simpleName}: ${t.message ?: "unknown"}", true)
           }
+        }
+    }
+
+
+    fun confirmPendingAgentTool() {
+        val call = pendingAgentToolCall ?: return
+        pendingAgentToolCall = null
+        _uiState.update { it.copy(pendingAgentToolLabel = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = ForgeAgent.execute(getApplication(), call, memoryVault)
+            _uiState.update {
+                it.copy(
+                    messages = it.messages + ChatMessage(
+                        id = "agent-ok-${System.currentTimeMillis()}",
+                        role = "assistant",
+                        content = "⚙ ${res.toolName}: ${res.summary}"
+                    )
+                )
+            }
+        }
+    }
+
+    fun cancelPendingAgentTool() {
+        val call = pendingAgentToolCall
+        pendingAgentToolCall = null
+        _uiState.update {
+            it.copy(
+                pendingAgentToolLabel = null,
+                messages = if (call != null) {
+                    it.messages + ChatMessage(
+                        id = "agent-cancel-${System.currentTimeMillis()}",
+                        role = "assistant",
+                        content = "Cancelled ${call.name}."
+                    )
+                } else it.messages
+            )
         }
     }
 

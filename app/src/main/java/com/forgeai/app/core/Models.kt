@@ -177,6 +177,7 @@ data class ForgeUiState(
     val sortBy: String = "recent",
     val pendingConfirmModelId: String? = null,
     val pendingConfirmReason: String? = null,
+    val pendingAgentToolLabel: String? = null,
     val bannerMessage: String? = null,
     val bannerIsError: Boolean = false
 )

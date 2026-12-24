@@ -195,7 +195,9 @@ fun ChatScreen(
     onNewChat: () -> Unit,
     onSwitchChat: (String) -> Unit,
     onClearAll: () -> Unit,
-    onExport: ((String) -> Unit) -> Unit
+    onExport: ((String) -> Unit) -> Unit,
+    onConfirmAgentTool: () -> Unit = {},
+    onCancelAgentTool: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
     var input by remember { mutableStateOf("") }
@@ -368,8 +370,18 @@ fun ChatScreen(
             contentPadding = PaddingValues(vertical = 6.dp)
         ) {
             items(state.messages, key = { it.id }) { msg ->
-                val isUser = msg.role == "user"
-                if (isUser) {
+                val isToolResult = msg.role == "user" && msg.content.startsWith("TOOL_RESULT")
+                val isUser = msg.role == "user" && !isToolResult
+                if (isToolResult) {
+                    Text(
+                        msg.content,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ChatTextMuted,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                } else if (isUser) {
                     // User message: right-aligned soft rounded bubble
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -536,6 +548,35 @@ fun ChatScreen(
         }
 
         Spacer(Modifier.height(10.dp))
+
+                state.pendingAgentToolLabel?.let { promptLabel ->
+            Surface(
+                color = UserBubbleColor,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        promptLabel,
+                        color = ChatTextPrimary,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = onCancelAgentTool,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) { Text("Cancel", color = ChatTextMuted) }
+                    TextButton(
+                        onClick = onConfirmAgentTool,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                    ) { Text("Allow", color = SendCircleActive, fontWeight = FontWeight.SemiBold) }
+                }
+            }
+        }
 
         // Smooth rounded input box + compact circular arrowhead send button
         Row(

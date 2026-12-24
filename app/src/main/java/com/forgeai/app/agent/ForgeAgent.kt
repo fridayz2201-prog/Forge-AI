@@ -13,6 +13,7 @@ import android.view.KeyEvent
 import com.forgeai.app.core.ForgeMemoryVault
 import com.forgeai.app.music.ForgeMusicLibrary
 import com.forgeai.app.music.ForgeMusicService
+import com.forgeai.app.overlay.ForgeAccessibilityService
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
@@ -47,24 +48,48 @@ object ForgeAgent {
      * into KV-cache and reuses it across turns with minimal TTFT cost.
      */
     const val AGENT_TOOL_PROMPT =
-        "You are FORGE, an offline Android agent.\n" +
-        "When the user wants a phone action, reply with ONE line only:\n" +
+        "You are FORGE, a helpful offline Android assistant.\n" +
+        "For recipes, questions, stories, writing, or chat: answer normally. NEVER call a tool.\n" +
+        "ONLY when the user explicitly asks to control the phone, reply with one line:\n" +
         "TOOL: <name> <json>\n" +
         "Tools:\n" +
-        "- play_music {\"query\":\"\"} (local song; \"\"=shuffle)\n" +
+        "- play_music {\"query\":\"song\"}\n" +
         "- music_ctrl {\"action\":\"pause|resume|next|prev\"}\n" +
-        "- set_alarm {\"hour\":6,\"minute\":30}\n" +
-        "- set_timer {\"seconds\":60}\n" +
-        "- volume {\"level\":50} or {\"delta\":\"up|down|mute|unmute\"}\n" +
-        "- flashlight {\"on\":true}\n" +
-        "- open_app {\"name\":\"brave\"}\n" +
+        "- set_alarm {\"hour\":H,\"minute\":M}\n" +
+        "- set_timer {\"seconds\":N}\n" +
+        "- volume {\"level\":N} or {\"delta\":\"up|down|mute|unmute\"}\n" +
+        "- flashlight {\"on\":true|false}\n" +
+        "- open_app {\"name\":\"app\"}\n" +
         "- search_web {\"query\":\"topic\"}\n" +
         "- phone_info {\"what\":\"battery|time|date\"}\n" +
-        "- save_memory {\"fact\":\"short fact\"}\n" +
-        "After TOOL_RESULT, call another tool if needed or give a brief friendly reply.\n" +
-        "If no tool is needed, answer directly."
+        "- save_memory {\"fact\":\"fact\"}\n" +
+        "- read_screen {}\n" +
+        "- point_at {\"label\":\"button\"}\n" +
+        "- tap_button {\"label\":\"button\"}"
 
     private val TOOL_LINE_REGEX = Regex("""(?im)^TOOL:\s*([a-z_]+)\s*(\{.*\})\s*$""")
+
+    private val ACTION_HINT_KEYWORDS = listOf(
+        "alarm", "wake", "timer", "countdown",
+        "music", "song", "track", "playlist", "play ", "pause", "resume", "skip", "next song", "previous song",
+        "volume", "loud", "quiet", "mute", "unmute", "louder", "quieter",
+        "flashlight", "torch", "too dark", "turn on light", "turn off light",
+        "open ", "launch ", "start app",
+        "search ", "google ", "brave", "look up", "browse",
+        "battery", "charge", "what time", "current time", "what date", "today's date",
+        "remember ", "don't forget", "save note", "save fact", "my preference",
+        "on screen", "my screen", "what's on", "tap ", "click ", "press ", "point at", "where is", "show me where"
+    )
+
+    /**
+     * Fast zero-LLM safety gate: prevents a 2B model from hijacking normal chat
+     * (like recipes, stories, coding, or Q&A) with accidental tool calls.
+     */
+    fun mightNeedTool(userText: String): Boolean {
+        val lower = userText.trim().lowercase(Locale.getDefault())
+        if (lower.isEmpty()) return false
+        return ACTION_HINT_KEYWORDS.any { lower.contains(it) }
+    }
 
     private val KNOWN_TOOLS = setOf(
         "play_music",
@@ -76,7 +101,10 @@ object ForgeAgent {
         "open_app",
         "search_web",
         "phone_info",
-        "save_memory"
+        "save_memory",
+        "read_screen",
+        "point_at",
+        "tap_button"
     )
 
     /**
@@ -96,6 +124,27 @@ object ForgeAgent {
     /**
      * Parses a strict TOOL: <name> <json> line from Qwen's output.
      */
+
+    /**
+     * Upgrade #3: Two-tier safety gate (like Skydive's pause-before-action safeguard).
+     * Risky tools pause and ask the user Allow/Cancel before running.
+     */
+    fun isRisky(call: AgentToolCall): Boolean {
+        return call.name == "tap_button" || call.name == "set_alarm"
+    }
+
+    fun describeForConfirm(call: AgentToolCall): String {
+        return when (call.name) {
+            "tap_button" -> "Tap button "${call.args.optString("label", "")}" on screen?"
+            "set_alarm" -> {
+                val h = call.args.optInt("hour", 0)
+                val m = call.args.optInt("minute", 0)
+                String.format(Locale.getDefault(), "Set alarm for %02d:%02d?", h, m)
+            }
+            else -> "Run ${call.name}?"
+        }
+    }
+
     fun parseToolCall(rawOutput: String): AgentToolCall? {
         if (!rawOutput.contains("TOOL:")) return null
         val match = TOOL_LINE_REGEX.find(rawOutput.trim()) ?: return null
@@ -122,6 +171,9 @@ object ForgeAgent {
                 "search_web" -> execSearchWeb(ctx, call.args.optString("query", ""))
                 "phone_info" -> execPhoneInfo(ctx, call.args.optString("what", "battery"))
                 "save_memory" -> execSaveMemory(memoryVault, call.args.optString("fact", ""))
+                "read_screen" -> execReadScreen()
+                "point_at" -> execPointAt(call.args.optString("label", ""))
+                "tap_button" -> execTapButton(call.args.optString("label", ""))
                 else -> AgentExecResult(false, "Unknown tool: ${call.name}", call.name)
             }
         } catch (t: Throwable) {
@@ -252,7 +304,19 @@ object ForgeAgent {
         val launch = pm.getLaunchIntentForPackage(match.activityInfo.packageName)
             ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ?: return AgentExecResult(false, "Could not launch ${match.loadLabel(pm)}.", "open_app")
+        val svc = ForgeAccessibilityService.instance
+        val beforePkg = svc?.getScreenFingerprint()?.first
         ctx.startActivity(launch)
+        if (svc != null) {
+            Thread.sleep(450L)
+            val afterPkg = svc.getScreenFingerprint().first
+            val targetPkg = match.activityInfo.packageName
+            if (afterPkg == targetPkg) {
+                return AgentExecResult(true, "Opened ${match.loadLabel(pm)} (verified on screen ✓).", "open_app")
+            } else if (afterPkg.isNotEmpty() && afterPkg != beforePkg) {
+                return AgentExecResult(true, "Launched ${match.loadLabel(pm)} (screen changed ✓).", "open_app")
+            }
+        }
         return AgentExecResult(true, "Opened ${match.loadLabel(pm)}.", "open_app")
     }
 
@@ -306,5 +370,46 @@ object ForgeAgent {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+    }
+
+    private fun execReadScreen(): AgentExecResult {
+        val svc = ForgeAccessibilityService.instance
+            ?: return AgentExecResult(false, "Turn on FORGE Accessibility to read the screen.", "read_screen")
+        val summary = svc.readScreenSummary(24)
+        return AgentExecResult(true, summary, "read_screen")
+    }
+
+    private fun execPointAt(label: String): AgentExecResult {
+        val clean = label.trim()
+        if (clean.isEmpty()) return AgentExecResult(false, "Provide a button or text label to point at.", "point_at")
+        val svc = ForgeAccessibilityService.instance
+            ?: return AgentExecResult(false, "Turn on FORGE Accessibility to highlight buttons.", "point_at")
+        val ok = svc.pointAtElement(clean)
+        return if (ok) {
+            AgentExecResult(true, "Highlighted "$clean" on screen.", "point_at")
+        } else {
+            AgentExecResult(false, "Could not find "$clean" on the current screen.", "point_at")
+        }
+    }
+
+    private fun execTapButton(label: String): AgentExecResult {
+        val clean = label.trim()
+        if (clean.isEmpty()) return AgentExecResult(false, "Provide a button label to tap.", "tap_button")
+        val svc = ForgeAccessibilityService.instance
+            ?: return AgentExecResult(false, "Turn on FORGE Accessibility to tap buttons.", "tap_button")
+        val before = svc.getScreenFingerprint()
+        val clicked = svc.clickElementByLabel(clean)
+        if (!clicked) {
+            return AgentExecResult(false, "Could not find "$clean" to tap.", "tap_button")
+        }
+        // Upgrade #4: Verify screen actually changed after tapping
+        Thread.sleep(450L)
+        val after = svc.getScreenFingerprint()
+        val verified = after.first != before.first || after.second != before.second
+        return if (verified) {
+            AgentExecResult(true, "Tapped "$clean" (screen updated ✓).", "tap_button")
+        } else {
+            AgentExecResult(true, "Tapped "$clean" (no screen change detected).", "tap_button")
+        }
     }
 }
