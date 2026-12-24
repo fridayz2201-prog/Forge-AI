@@ -15,6 +15,10 @@ import android.content.pm.PackageManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.Color
+import android.view.animation.OvershootInterpolator
+import android.view.animation.AccelerateInterpolator
+import android.graphics.Paint
+import android.graphics.Canvas
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -111,6 +115,20 @@ class ForgeOverlayService : Service() {
     private var hudBodyText: EditText? = null
     private var orbGlowView: View? = null
     private var orbCoreView: View? = null
+    private var hudOrbContainerView: View? = null
+    private var isDismissingHud = false
+    private var thinkingDotCount = 0
+    private var thinkingDotsActive = false
+    private val thinkingDotsRunnable = object : Runnable {
+        override fun run() {
+            if (!thinkingDotsActive || handedOffToChat) return
+            thinkingDotCount = (thinkingDotCount % 8) + 1
+            val dots = (1..thinkingDotCount).joinToString(" ") { "." }
+            hudStatusText?.text = ""
+            hudBodyText?.setText(dots)
+            mainHandler.postDelayed(this, 380L)
+        }
+    }
     private enum class OrbState { IDLE, LISTENING, PROCESSING, GENERATING, ERROR }
 
     private var orbPulseAnimator: ObjectAnimator? = null
@@ -314,7 +332,7 @@ class ForgeOverlayService : Service() {
                         getSharedPreferences("forge_overlay_prefs", Context.MODE_PRIVATE)
                             .edit().putInt("bubble_y", params.y).apply()
                     } else {
-                        showHudAndGreet()
+                        playBubbleBurstAndOpen(bubble)
                     }
                     true
                 }
@@ -331,6 +349,111 @@ class ForgeOverlayService : Service() {
             runCatching { windowManager.removeView(it) }
             bubbleView = null
         }
+    }
+
+    private fun startThinkingDots() {
+        mainHandler.post {
+            thinkingDotCount = 0
+            thinkingDotsActive = true
+            mainHandler.removeCallbacks(thinkingDotsRunnable)
+            mainHandler.post(thinkingDotsRunnable)
+        }
+    }
+
+    private fun stopThinkingDots() {
+        thinkingDotsActive = false
+        mainHandler.removeCallbacks(thinkingDotsRunnable)
+    }
+
+    private fun showBurstRingAt(anchorY: Int) {
+        val ringSize = dp(160)
+        val ringView = object : View(this) {
+            var frac = 0f
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                color = Color.parseColor("#B3E5FC")
+            }
+            override fun onDraw(canvas: Canvas) {
+                val cx = width / 2f
+                val cy = height / 2f
+                val r = dp(14) + frac * (dp(64))
+                paint.strokeWidth = (dp(6) * (1f - frac)).coerceAtLeast(1f)
+                paint.alpha = ((1f - frac) * 210f).toInt().coerceIn(0, 255)
+                canvas.drawCircle(cx, cy, r, paint)
+            }
+        }
+        val params = WindowManager.LayoutParams(
+            ringSize,
+            ringSize,
+            overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.END
+            x = -(ringSize / 2)
+            y = anchorY - (ringSize / 2) + dp(28)
+        }
+        runCatching { windowManager.addView(ringView, params) }
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 280L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                ringView.frac = anim.animatedValue as Float
+                ringView.invalidate()
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    runCatching { windowManager.removeView(ringView) }
+                }
+            })
+            start()
+        }
+    }
+
+    private fun playBubbleBurstAndOpen(bubble: View) {
+        val anchorY = if (lastBubbleY >= 0) lastBubbleY else dp(240)
+        showBurstRingAt(anchorY)
+        bubble.animate()
+            .scaleX(1.55f)
+            .scaleY(1.55f)
+            .alpha(0f)
+            .setDuration(140L)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction {
+                showHudAndGreet()
+            }
+            .start()
+    }
+
+    private fun wobbleBubbleIn() {
+        val b = bubbleView ?: return
+        b.scaleX = 0.55f
+        b.scaleY = 1.35f
+        b.alpha = 0.4f
+        b.animate()
+            .scaleX(1.18f)
+            .scaleY(0.86f)
+            .alpha(1f)
+            .setDuration(130L)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction {
+                b.animate()
+                    .scaleX(0.94f)
+                    .scaleY(1.06f)
+                    .setDuration(110L)
+                    .withEndAction {
+                        b.animate()
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(120L)
+                            .setInterpolator(OvershootInterpolator(1.2f))
+                            .start()
+                    }
+                    .start()
+            }
+            .start()
     }
 
     /**
@@ -358,7 +481,7 @@ class ForgeOverlayService : Service() {
             }
 
             val status = TextView(this).apply {
-                text = "Hold to talk • Double-tap for hands-free"
+                text = ""
                 textSize = 12f
                 gravity = Gravity.CENTER
                 setTextColor(Color.parseColor("#CCF1F5F9"))
@@ -502,7 +625,7 @@ class ForgeOverlayService : Service() {
                             if (isListening && isContinuousMode) {
                                 isContinuousMode = false
                                 stopListening()
-                                updateHud("Hold to talk • Double-tap for hands-free", hudBodyText?.text?.toString().orEmpty())
+                                updateHud("", hudBodyText?.text?.toString().orEmpty())
                             } else {
                                 lastOrbTapUpMs = System.currentTimeMillis()
                             }
@@ -641,9 +764,49 @@ class ForgeOverlayService : Service() {
             hudBodyText = body
             orbGlowView = glow
             orbCoreView = core
+            hudOrbContainerView = orbContainer
+
+            // Emerge animation from the right-edge bubble position
+            val sw = resources.displayMetrics.widthPixels.toFloat()
+            val sh = resources.displayMetrics.heightPixels.toFloat()
+            val originX = sw - dp(12).toFloat()
+            val originY = anchorY.toFloat() + dp(28).toFloat()
+
+            textStack.pivotX = sw * 0.5f
+            textStack.pivotY = dp(24).toFloat()
+            textStack.translationX = (originX - sw * 0.5f) * 0.65f
+            textStack.translationY = originY - safeTop.toFloat() - dp(24).toFloat()
+            textStack.scaleX = 0.25f
+            textStack.scaleY = 0.25f
+            textStack.alpha = 0f
+            textStack.animate()
+                .translationX(0f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .alpha(1f)
+                .setDuration(340L)
+                .setInterpolator(OvershootInterpolator(1.05f))
+                .start()
+
+            orbContainer.translationX = (originX - sw * 0.5f) * 0.85f
+            orbContainer.translationY = (originY - (sh - dp(120).toFloat())) * 0.85f
+            orbContainer.scaleX = 0.2f
+            orbContainer.scaleY = 0.2f
+            orbContainer.alpha = 0f
+            orbContainer.animate()
+                .translationX(0f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .alpha(1f)
+                .setDuration(360L)
+                .setStartDelay(30L)
+                .setInterpolator(OvershootInterpolator(1.1f))
+                .start()
         }
 
-        updateHud("Hold to talk • Double-tap for hands-free", "Yes sir?")
+        updateHud("", "Yes sir?")
         setOrbListeningVisual(false)
         speak("Yes sir?")
     }
@@ -737,14 +900,55 @@ class ForgeOverlayService : Service() {
     }
 
     private fun dismissHudToBubble() {
+        if (isDismissingHud) return
+        isDismissingHud = true
+        stopThinkingDots()
         cancelPendingHold()
         stopListening()
         runCatching { tts?.stop() }
         if (isGenerating && ForgeNative.isLoaded) {
             ForgeNative.nativeStopGeneration()
         }
-        removeHud()
-        showBubble()
+        val textV = hudTextStack
+        val orbV = hudOrbContainerView
+        if (textV == null && orbV == null) {
+            isDismissingHud = false
+            removeHud()
+            showBubble()
+            return
+        }
+        val sw = resources.displayMetrics.widthPixels.toFloat()
+        val sh = resources.displayMetrics.heightPixels.toFloat()
+        val anchorY = if (lastBubbleY >= 0) lastBubbleY else dp(240)
+        val targetX = sw - dp(12).toFloat()
+        val targetY = anchorY.toFloat() + dp(28).toFloat()
+
+        textV?.animate()
+            ?.translationX((targetX - sw * 0.5f) * 0.72f)
+            ?.translationY(targetY - baseHudTopMarginPx.toFloat() - dp(24).toFloat())
+            ?.scaleX(0.14f)
+            ?.scaleY(0.14f)
+            ?.alpha(0f)
+            ?.setDuration(240L)
+            ?.setInterpolator(AccelerateInterpolator(1.4f))
+            ?.start()
+
+        orbV?.animate()
+            ?.translationX((targetX - sw * 0.5f) * 0.9f)
+            ?.translationY((targetY - (sh - dp(120).toFloat())) * 0.9f)
+            ?.scaleX(0.14f)
+            ?.scaleY(0.14f)
+            ?.alpha(0f)
+            ?.setDuration(240L)
+            ?.setInterpolator(AccelerateInterpolator(1.4f))
+            ?.start()
+
+        mainHandler.postDelayed({
+            removeHud()
+            showBubble()
+            wobbleBubbleIn()
+            isDismissingHud = false
+        }, 250L)
     }
 
     private fun toggleHudKeyboard() {
@@ -790,7 +994,7 @@ class ForgeOverlayService : Service() {
         if (text.isNotEmpty()) {
             handleSpokenCommand(text)
         } else {
-            updateHud("Hold to talk • Double-tap for hands-free", "Yes sir?")
+            updateHud("", "Yes sir?")
         }
     }
 
@@ -806,6 +1010,7 @@ class ForgeOverlayService : Service() {
             hudBodyText = null
             orbGlowView = null
             orbCoreView = null
+            hudOrbContainerView = null
             hudVoiceToggleView = null
             hudParams = null
             hudKeyboardBtn = null
@@ -1034,7 +1239,7 @@ class ForgeOverlayService : Service() {
                     isContinuousMode = false
                     isPushToTalkActive = false
                     setOrbListeningVisual(false)
-                    updateHud("Hold to talk • Double-tap for hands-free", speechErrorText(error))
+                    updateHud("", speechErrorText(error))
                 }
             override fun onResults(results: Bundle?) {
                 isListening = false
@@ -1046,7 +1251,7 @@ class ForgeOverlayService : Service() {
                     ?.firstOrNull()
                     ?.trim()
                 if (spoken.isNullOrEmpty()) {
-                    updateHud("Hold to talk • Double-tap for hands-free", "Didn't catch that.")
+                    updateHud("", "Didn't catch that.")
                     return
                 }
                 handleSpokenCommand(spoken)
@@ -1110,7 +1315,7 @@ class ForgeOverlayService : Service() {
         var statusLabel = "Thinking..."
         when (val cmd = ForgeCommandRouter.tryExecute(this, spoken, lastUserQuery)) {
             is CommandResult.Handled -> {
-                updateHud("Hold to talk • Double-tap for hands-free", cmd.message)
+                updateHud("", cmd.message)
                 if (cmd.speak) speak(cmd.message.take(220))
                 if (cmd.dismissHud) {
                     mainHandler.postDelayed({ dismissHudToBubble() }, 450L)
@@ -1132,7 +1337,7 @@ class ForgeOverlayService : Service() {
 
         isGenerating = true
         setOrbState(OrbState.PROCESSING)
-        updateHud("Thinking…", spoken)
+        startThinkingDots()
 
         serviceScope.launch {
             val dashRaw = ForgeNative.nativeGetDashboard()
@@ -1197,6 +1402,7 @@ class ForgeOverlayService : Service() {
                             lastHudPushMs = now
                             val clean = stripThink(acc.toString())
                             if (clean.isNotEmpty()) {
+                                if (thinkingDotsActive) stopThinkingDots()
                                 if (handedOffToChat) {
                                     handoffLiveText.value = clean
                                 } else {
@@ -1209,6 +1415,7 @@ class ForgeOverlayService : Service() {
                 }
             )
             isGenerating = false
+            stopThinkingDots()
             mainHandler.removeCallbacks(idleUnloadRunnable)
             mainHandler.postDelayed(idleUnloadRunnable, idleUnloadDelayMs)
             val ok = runCatching { JSONObject(raw).optBoolean("ok") }.getOrDefault(false)
@@ -1220,7 +1427,7 @@ class ForgeOverlayService : Service() {
                     handedOffToChat = false
                 } else {
                     setOrbState(OrbState.IDLE)
-                    updateHud("Hold to talk • Double-tap for hands-free", finalAnswer)
+                    updateHud("", finalAnswer)
                 }
                 maybeFlushStreamingSpeech(finalAnswer, isFinal = true)
                 runCatching { memoryVault.autoCapture(spoken) }
