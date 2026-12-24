@@ -102,6 +102,7 @@ class ForgeMusicService : Service() {
     private var mediaSession: MediaSession? = null
     private var noisyReceiverRegistered = false
     private var pausedByFocusLoss = false
+    private var needsAudioRebuild = false
     private var consecutiveErrors = 0
     private var originalQueue: List<Track> = emptyList()
 
@@ -120,7 +121,7 @@ class ForgeMusicService : Service() {
             if (mp != null && cur.isPlaying && uiVisibleCount.get() > 0 && interactive) {
                 val pos = runCatching { mp.currentPosition.toLong() }.getOrDefault(cur.positionMs)
                 _playback.value = cur.copy(positionMs = pos)
-                handler.postDelayed(this, 500L)
+                handler.postDelayed(this, 1000L)
             }
         }
     }
@@ -137,9 +138,11 @@ class ForgeMusicService : Service() {
         when (change) {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 pausedByFocusLoss = false
+                needsAudioRebuild = true
                 pause()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                needsAudioRebuild = true
                 if (_playback.value.isPlaying) {
                     pausedByFocusLoss = true
                     pause()
@@ -322,18 +325,33 @@ class ForgeMusicService : Service() {
         _playback.value = _playback.value.copy(isPlaying = false, positionMs = pos)
         updateMediaSessionState(false, pos)
         updateNotification()
+        if (audioManager?.mode != AudioManager.MODE_NORMAL) {
+            needsAudioRebuild = true
+        }
         stopForeground(STOP_FOREGROUND_DETACH)
     }
 
     fun resume() {
         val cur = _playback.value
+        val track = cur.currentTrack
         val mp = player
-        if (mp == null) {
-            cur.currentTrack?.let { playTrackInternal(it) }
+        val inNonNormalMode = audioManager?.mode != AudioManager.MODE_NORMAL
+        if (mp == null || needsAudioRebuild || inNonNormalMode) {
+            if (track != null) {
+                val savedPos = if (mp != null) {
+                    runCatching { mp.currentPosition.toLong() }.getOrDefault(cur.positionMs)
+                } else {
+                    cur.positionMs
+                }
+                needsAudioRebuild = false
+                // Rebuild fresh MediaPlayer & AudioTrack so MIUI/Android 12 never plays silently after a call
+                playTrackInternal(track, startPosMs = savedPos)
+            }
             return
         }
         if (!requestAudioFocus()) return
         runCatching {
+            mp.setVolume(1f, 1f)
             mp.start()
             applySpeed(cur.speed)
         }
@@ -472,7 +490,7 @@ class ForgeMusicService : Service() {
         stopSelf()
     }
 
-    private fun playTrackInternal(track: Track) {
+    private fun playTrackInternal(track: Track, startPosMs: Long = 0L) {
         handler.removeCallbacks(tickRunnable)
         if (!requestAudioFocus()) return
 
@@ -487,22 +505,30 @@ class ForgeMusicService : Service() {
                     .build()
             )
             mp.setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
+            mp.setScreenOnWhilePlaying(false)
             mp.setDataSource(applicationContext, Uri.parse(track.uriString))
             mp.setOnPreparedListener { ready ->
                 consecutiveErrors = 0
                 val dur = ready.duration.toLong().coerceAtLeast(track.durationMs)
+                val targetPos = startPosMs.coerceIn(0L, dur)
+                runCatching {
+                    ready.setVolume(1f, 1f)
+                    if (targetPos > 0L) ready.seekTo(targetPos.toInt())
+                }
                 ready.start()
                 applySpeed(_playback.value.speed)
                 _playback.value = _playback.value.copy(
                     currentTrack = track,
                     isPlaying = true,
-                    positionMs = 0L,
+                    positionMs = targetPos,
                     durationMs = dur,
                     errorMessage = null
                 )
-                ForgeMusicLibrary.recordPlayed(applicationContext, track.id)
+                if (startPosMs == 0L) {
+                    ForgeMusicLibrary.recordPlayed(applicationContext, track.id)
+                }
                 updateMediaSessionMetadata(track, dur)
-                updateMediaSessionState(true, 0L)
+                updateMediaSessionState(true, targetPos)
                 startForegroundCompat(buildNotification())
                 startTicker()
             }
@@ -565,7 +591,7 @@ class ForgeMusicService : Service() {
         handler.removeCallbacks(tickRunnable)
         val interactive = powerManager?.isInteractive != false
         if (uiVisibleCount.get() > 0 && _playback.value.isPlaying && interactive) {
-            handler.postDelayed(tickRunnable, 500L)
+            handler.postDelayed(tickRunnable, 1000L)
         }
     }
 
