@@ -146,6 +146,7 @@ class ForgeMusicService : Service() {
     private var pausedByFocusLoss = false
     private var needsAudioRebuild = false
     private var consecutiveErrors = 0
+    private val handler = Handler(Looper.getMainLooper())
     private var driverObserverRegistered = false
     @Volatile private var isRestoringVolume = false
 
@@ -175,7 +176,6 @@ class ForgeMusicService : Service() {
     }
     private var originalQueue: List<Track> = emptyList()
 
-    private val handler = Handler(Looper.getMainLooper())
 
     private val sleepRunnable = Runnable {
         clearSleepTimer()
