@@ -135,7 +135,7 @@ object ForgeAgent {
 
     fun describeForConfirm(call: AgentToolCall): String {
         return when (call.name) {
-            "tap_button" -> "Tap button "${call.args.optString("label", "")}" on screen?"
+            "tap_button" -> "Tap button '${call.args.optString("label", "")}' on screen?"
             "set_alarm" -> {
                 val h = call.args.optInt("hour", 0)
                 val m = call.args.optInt("minute", 0)
@@ -386,9 +386,9 @@ object ForgeAgent {
             ?: return AgentExecResult(false, "Turn on FORGE Accessibility to highlight buttons.", "point_at")
         val ok = svc.pointAtElement(clean)
         return if (ok) {
-            AgentExecResult(true, "Highlighted "$clean" on screen.", "point_at")
+            AgentExecResult(true, "Highlighted '$clean' on screen.", "point_at")
         } else {
-            AgentExecResult(false, "Could not find "$clean" on the current screen.", "point_at")
+            AgentExecResult(false, "Could not find '$clean' on the current screen.", "point_at")
         }
     }
 
@@ -400,16 +400,16 @@ object ForgeAgent {
         val before = svc.getScreenFingerprint()
         val clicked = svc.clickElementByLabel(clean)
         if (!clicked) {
-            return AgentExecResult(false, "Could not find "$clean" to tap.", "tap_button")
+            return AgentExecResult(false, "Could not find '$clean' to tap.", "tap_button")
         }
         // Upgrade #4: Verify screen actually changed after tapping
         Thread.sleep(450L)
         val after = svc.getScreenFingerprint()
         val verified = after.first != before.first || after.second != before.second
         return if (verified) {
-            AgentExecResult(true, "Tapped "$clean" (screen updated ✓).", "tap_button")
+            AgentExecResult(true, "Tapped '$clean' (screen updated ✓).", "tap_button")
         } else {
-            AgentExecResult(true, "Tapped "$clean" (no screen change detected).", "tap_button")
+            AgentExecResult(true, "Tapped '$clean' (no screen change detected).", "tap_button")
         }
     }
 }

@@ -28,7 +28,8 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
         getApplication<Application>().getSharedPreferences("forge_local_memory", Context.MODE_PRIVATE)
     }
     private val memoryVault by lazy { ForgeMemoryVault(getApplication()) }
-    private var lastChatUserQuery: String = "" 
+    private var lastChatUserQuery: String = ""
+    private var pendingAgentToolCall: com.forgeai.app.agent.AgentToolCall? = null 
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
