@@ -252,13 +252,50 @@ object ForgeCommandRouter {
         }
 
         // ---- 12c. Download Manager (fast-lane) ----
-        val wantsAudio = lower.contains(" as mp3") || lower.contains(" to mp3") ||
-            lower.contains(" as audio") || lower.contains(" to audio") ||
-            lower.startsWith("extract audio ") || lower.startsWith("convert ")
-        if (wantsAudio && (lower.contains("http://") || lower.contains("https://"))) {
+        val hasHttpUrl = lower.contains("http://") || lower.contains("https://")
+        val wantsAudio = lower.contains("mp3") || lower.contains(" as audio") ||
+            lower.contains(" to audio") || lower.startsWith("extract audio ") ||
+            lower.startsWith("convert ")
+        if (wantsAudio && hasHttpUrl) {
             val url = extractFirstUrl(text)
             if (url != null) {
                 return CommandResult.Handled(ForgeAudioExtractor.startAudioDownload(ctx, url))
+            }
+        }
+        // Song-name MP3 flow: "give me mp3 of Bruno Mars - Die With A Smile"
+        if (lower.contains("mp3") && !hasHttpUrl) {
+            val songMatch = Regex(
+                "(?i)(?:give me|get me|download|find|grab|fetch|make|save)?\s*(?:the\s+|an?\s+|this\s+)?mp3\s+(?:of|for|from)?\s*(.+)$"
+            ).find(text)
+                ?: Regex(
+                    "(?i)(?:download|get|grab|save)\s+(.+?)\s+(?:as|to|in)\s+mp3\b"
+                ).find(text)
+            val songQuery = songMatch?.groupValues?.getOrNull(1)
+                ?.trim()
+                ?.trimEnd('.', '!', '?')
+                ?.trim()
+                .orEmpty()
+            if (songQuery.length >= 2 && songQuery.lowercase(Locale.getDefault()) !in listOf("this", "it", "link", "url", "that")) {
+                val enc = URLEncoder.encode(songQuery, "UTF-8")
+                val ytUri = Uri.parse("https://www.youtube.com/results?search_query=$enc")
+                val braveIntent = Intent(Intent.ACTION_VIEW, ytUri).apply {
+                    setPackage("com.brave.browser")
+                    putExtra(Browser.EXTRA_APPLICATION_ID, ctx.packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                return try {
+                    ctx.startActivity(braveIntent)
+                    CommandResult.Handled(
+                        "Opened YouTube in Brave for '$songQuery'. Copy the video link and switch back to FORGE — tap MP3 on the banner to grab it.",
+                        dismissHud = true
+                    )
+                } catch (_: Exception) {
+                    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, ytUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    CommandResult.Handled(
+                        "Opened YouTube search for '$songQuery'. Copy the video link and switch back to FORGE — tap MP3 on the banner to grab it.",
+                        dismissHud = true
+                    )
+                }
             }
         }
         if (lower.startsWith("download ") && (lower.contains("http://") || lower.contains("https://"))) {

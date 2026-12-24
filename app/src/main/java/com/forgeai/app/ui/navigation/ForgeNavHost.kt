@@ -1,7 +1,24 @@
 package com.forgeai.app.ui.navigation
 
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -16,7 +33,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.forgeai.app.core.ForgeViewModel
+import com.forgeai.app.download.ForgeAudioExtractor
 import com.forgeai.app.download.ForgeDownloadService
+import com.forgeai.app.download.extractFirstUrl
 import com.forgeai.app.download.ForgeDownloadWatcher
 import com.forgeai.app.music.ForgeMusicLibrary
 import com.forgeai.app.music.ForgeMusicService
@@ -51,6 +70,30 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
     val musicPlayback by ForgeMusicService.playback.collectAsState()
     val dlOpenTick by ForgeDownloadService.openDownloadsTick.collectAsState()
     val appCtx = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var clipboardYtUrl by remember { mutableStateOf<String?>(null) }
+    var dismissedYtUrl by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                runCatching {
+                    val cm = appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val raw = cm.primaryClip?.getItemAt(0)?.text?.toString()
+                    val url = extractFirstUrl(raw)
+                    val isYt = url != null && (
+                        url.contains("youtube.com/", ignoreCase = true) ||
+                        url.contains("youtu.be/", ignoreCase = true)
+                    )
+                    if (isYt && url != dismissedYtUrl) {
+                        clipboardYtUrl = url
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(Unit) {
         if (ForgeMusicLibrary.hasAudioPermission(appCtx) && ForgeMusicLibrary.state.value.songs.isEmpty()) {
             ForgeMusicLibrary.scan(appCtx)
@@ -149,6 +192,52 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
         Column(modifier = Modifier.padding(padding)) {
             state.bannerMessage?.let { msg ->
                 BannerMessage(msg, state.bannerIsError, onDismiss = { viewModel.clearBanner() })
+            }
+            clipboardYtUrl?.let { ytUrl ->
+                Surface(
+                    color = Color(0xFF1F2735),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "YouTube link detected",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color(0xFFDCE1E8)
+                            )
+                            Text(
+                                ytUrl,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF7D8796),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        FilledTonalButton(onClick = {
+                            dismissedYtUrl = ytUrl
+                            clipboardYtUrl = null
+                            ForgeAudioExtractor.startAudioDownload(appCtx, ytUrl)
+                            navController.navigate(ForgeRoute.Downloads.route) {
+                                popUpTo(ForgeRoute.Dashboard.route) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }) {
+                            Text("MP3")
+                        }
+                        TextButton(onClick = {
+                            dismissedYtUrl = ytUrl
+                            clipboardYtUrl = null
+                        }) {
+                            Text("Dismiss")
+                        }
+                    }
+                }
             }
 
             NavHost(
