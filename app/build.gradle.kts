@@ -13,8 +13,8 @@ android {
         applicationId = "com.forgeai.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 41
-        versionName = "0.16.2"
+        versionCode = 42
+        versionName = "0.16.3"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

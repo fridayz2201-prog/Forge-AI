@@ -265,10 +265,10 @@ object ForgeCommandRouter {
         // Song-name MP3 flow: "give me mp3 of Bruno Mars - Die With A Smile"
         if (lower.contains("mp3") && !hasHttpUrl) {
             val songMatch = Regex(
-                "(?i)(?:give me|get me|download|find|grab|fetch|make|save)?\s*(?:the\s+|an?\s+|this\s+)?mp3\s+(?:of|for|from)?\s*(.+)$"
+                """(?i)(?:give me|get me|download|find|grab|fetch|make|save)?\s*(?:the\s+|an?\s+|this\s+)?mp3\s+(?:of|for|from)?\s*(.+)$"""
             ).find(text)
                 ?: Regex(
-                    "(?i)(?:download|get|grab|save)\s+(.+?)\s+(?:as|to|in)\s+mp3\b"
+                    """(?i)(?:download|get|grab|save)\s+(.+?)\s+(?:as|to|in)\s+mp3\b"""
                 ).find(text)
             val songQuery = songMatch?.groupValues?.getOrNull(1)
                 ?.trim()
