@@ -5,10 +5,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.forgeai.app.core.ForgeUiState
 import com.forgeai.app.core.formatBytes
+import com.forgeai.app.download.DownloadStatus
+import com.forgeai.app.download.ForgeDownloadStore
+import com.forgeai.app.download.formatSpeed
 import com.forgeai.app.ui.components.MetricCard
 import com.forgeai.app.ui.components.StatusBadge
 import com.forgeai.app.ui.navigation.ForgeRoute
@@ -21,6 +28,12 @@ fun DashboardScreen(
     onUnload: () -> Unit
 ) {
     val d = state.dashboard
+    val dlCtx = LocalContext.current
+    LaunchedEffect(Unit) { ForgeDownloadStore.ensureLoaded(dlCtx) }
+    val dlSnap by ForgeDownloadStore.snapshot.collectAsState()
+    val dlActive = dlSnap.items.count { it.status == DownloadStatus.DOWNLOADING }
+    val dlQueued = dlSnap.items.count { it.status == DownloadStatus.QUEUED }
+    val dlSpeed = dlSnap.items.filter { it.status == DownloadStatus.DOWNLOADING }.sumOf { it.speedBps }
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -126,6 +139,32 @@ fun DashboardScreen(
                 }
                 OutlinedButton(onClick = { onNavigate(ForgeRoute.Storage.route) }, modifier = Modifier.weight(1f)) {
                     Text("Storage")
+                }
+            }
+        }
+
+        item {
+            ElevatedCard(
+                onClick = { onNavigate(ForgeRoute.Downloads.route) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Download Manager", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            if (dlActive > 0) "$dlActive active • ${formatSpeed(dlSpeed)}"
+                            else if (dlQueued > 0) "$dlQueued queued • Tap to view"
+                            else "${dlSnap.completedCount} completed • Share any URL to FORGE",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(onClick = { onNavigate(ForgeRoute.Downloads.route) }) {
+                        Text("Open")
+                    }
                 }
             }
         }

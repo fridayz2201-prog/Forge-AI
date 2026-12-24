@@ -16,6 +16,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.forgeai.app.core.ForgeViewModel
+import com.forgeai.app.download.ForgeDownloadService
 import com.forgeai.app.music.ForgeMusicLibrary
 import com.forgeai.app.music.ForgeMusicService
 import com.forgeai.app.overlay.ForgeOverlayService
@@ -31,6 +32,7 @@ sealed class ForgeRoute(val route: String, val label: String) {
     data object ModelDetails : ForgeRoute("details", "Details")
     data object Chat : ForgeRoute("chat", "Chat")
     data object Music : ForgeRoute("music", "Music")
+    data object Downloads : ForgeRoute("downloads", "Downloads")
     data object Benchmark : ForgeRoute("benchmark", "Bench")
     data object Storage : ForgeRoute("storage", "Storage")
     data object Settings : ForgeRoute("settings", "Settings")
@@ -46,6 +48,7 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
     val handoffLive by ForgeOverlayService.handoffLiveText.collectAsState()
     val handoffTick by ForgeOverlayService.handoffFinishedTick.collectAsState()
     val musicPlayback by ForgeMusicService.playback.collectAsState()
+    val dlOpenTick by ForgeDownloadService.openDownloadsTick.collectAsState()
     val appCtx = LocalContext.current
     LaunchedEffect(Unit) {
         if (ForgeMusicLibrary.hasAudioPermission(appCtx) && ForgeMusicLibrary.state.value.songs.isEmpty()) {
@@ -69,6 +72,15 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
                 restoreState = true
             }
             ForgeOverlayService.handoffConvId.value = null
+        }
+    }
+    LaunchedEffect(dlOpenTick) {
+        if (dlOpenTick > 0L) {
+            navController.navigate(ForgeRoute.Downloads.route) {
+                popUpTo(ForgeRoute.Dashboard.route) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
         }
     }
     LaunchedEffect(handoffTick) {
@@ -189,6 +201,9 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
                         },
                         onGoToChat = { navController.navigate(ForgeRoute.Chat.route) }
                     )
+                }
+                composable(ForgeRoute.Downloads.route) {
+                    DownloadsScreen()
                 }
                 composable(ForgeRoute.Music.route) {
                     MusicPlayerScreen(

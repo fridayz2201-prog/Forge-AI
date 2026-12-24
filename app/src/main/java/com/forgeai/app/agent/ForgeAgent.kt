@@ -11,6 +11,8 @@ import android.provider.AlarmClock
 import android.provider.Browser
 import android.view.KeyEvent
 import com.forgeai.app.core.ForgeMemoryVault
+import com.forgeai.app.download.ForgeDownloadService
+import com.forgeai.app.download.ForgeDownloadStore
 import com.forgeai.app.music.ForgeMusicLibrary
 import com.forgeai.app.music.ForgeMusicService
 import com.forgeai.app.overlay.ForgeAccessibilityService
@@ -65,7 +67,9 @@ object ForgeAgent {
         "- save_memory {\"fact\":\"fact\"}\n" +
         "- read_screen {}\n" +
         "- point_at {\"label\":\"button\"}\n" +
-        "- tap_button {\"label\":\"button\"}"
+        "- tap_button {\"label\":\"button\"}\n" +
+        "- download_file {\"url\":\"https://...\"}\n" +
+        "- download_ctrl {\"action\":\"pause|resume|status\"}"
 
     private val TOOL_LINE_REGEX = Regex("""(?im)^TOOL:\s*([a-z_]+)\s*(\{.*\})\s*$""")
 
@@ -78,7 +82,8 @@ object ForgeAgent {
         "search ", "google ", "brave", "look up", "browse",
         "battery", "charge", "what time", "current time", "what date", "today's date",
         "remember ", "don't forget", "save note", "save fact", "my preference",
-        "on screen", "my screen", "what's on", "tap ", "click ", "press ", "point at", "where is", "show me where"
+        "on screen", "my screen", "what's on", "tap ", "click ", "press ", "point at", "where is", "show me where",
+        "download", "pause download", "resume download", "downloads"
     )
 
     /**
@@ -104,7 +109,9 @@ object ForgeAgent {
         "save_memory",
         "read_screen",
         "point_at",
-        "tap_button"
+        "tap_button",
+        "download_file",
+        "download_ctrl"
     )
 
     /**
@@ -174,6 +181,8 @@ object ForgeAgent {
                 "read_screen" -> execReadScreen()
                 "point_at" -> execPointAt(call.args.optString("label", ""))
                 "tap_button" -> execTapButton(call.args.optString("label", ""))
+                "download_file" -> execDownloadFile(ctx, call.args.optString("url", ""))
+                "download_ctrl" -> execDownloadCtrl(ctx, call.args.optString("action", "status"))
                 else -> AgentExecResult(false, "Unknown tool: ${call.name}", call.name)
             }
         } catch (t: Throwable) {
@@ -389,6 +398,29 @@ object ForgeAgent {
             AgentExecResult(true, "Highlighted '$clean' on screen.", "point_at")
         } else {
             AgentExecResult(false, "Could not find '$clean' on the current screen.", "point_at")
+        }
+    }
+
+    private fun execDownloadFile(ctx: Context, url: String): AgentExecResult {
+        val clean = url.trim()
+        if (clean.isEmpty()) return AgentExecResult(false, "Provide a valid http/https URL to download.", "download_file")
+        val item = ForgeDownloadService.enqueueUrl(ctx, clean, autoStart = true)
+            ?: return AgentExecResult(false, "Invalid download URL: '$clean'.", "download_file")
+        return AgentExecResult(true, "Queued download '${item.filename}'.", "download_file")
+    }
+
+    private fun execDownloadCtrl(ctx: Context, action: String): AgentExecResult {
+        return when (action.trim().lowercase(Locale.getDefault())) {
+            "pause" -> {
+                ForgeDownloadService.pauseAll(ctx)
+                AgentExecResult(true, "All downloads paused.", "download_ctrl")
+            }
+            "resume" -> {
+                ForgeDownloadService.resumeAll(ctx)
+                AgentExecResult(true, "Resuming downloads.", "download_ctrl")
+            }
+            "status" -> AgentExecResult(true, ForgeDownloadStore.statusSummary(ctx), "download_ctrl")
+            else -> AgentExecResult(false, "Use action pause, resume, or status.", "download_ctrl")
         }
     }
 

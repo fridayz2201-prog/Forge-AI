@@ -13,6 +13,9 @@ import android.provider.Browser
 import android.provider.CalendarContract
 import android.provider.Settings
 import android.view.KeyEvent
+import com.forgeai.app.download.ForgeDownloadService
+import com.forgeai.app.download.ForgeDownloadStore
+import com.forgeai.app.download.extractFirstUrl
 import com.forgeai.app.music.ForgeMusicLibrary
 import com.forgeai.app.music.ForgeMusicService
 import java.net.URLEncoder
@@ -245,6 +248,37 @@ object ForgeCommandRouter {
         }
         if (lower.contains("airplane")) {
             return openSafe(ctx, Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS), "Opening airplane mode settings.")
+        }
+
+        // ---- 12c. Download Manager (fast-lane) ----
+        if (lower.startsWith("download ") && (lower.contains("http://") || lower.contains("https://"))) {
+            val url = extractFirstUrl(text)
+            if (url != null) {
+                val item = ForgeDownloadService.enqueueUrl(ctx, url, autoStart = true)
+                return if (item != null) {
+                    CommandResult.Handled("Queued download: ${item.filename}.")
+                } else {
+                    CommandResult.Handled("Could not queue that URL.")
+                }
+            }
+        }
+        if (lower in listOf("pause downloads", "pause download", "pause all downloads")) {
+            ForgeDownloadService.pauseAll(ctx)
+            return CommandResult.Handled("All downloads paused.")
+        }
+        if (lower in listOf("resume downloads", "resume download", "resume all downloads")) {
+            ForgeDownloadService.resumeAll(ctx)
+            return CommandResult.Handled("Resuming downloads.")
+        }
+        if (lower in listOf("download status", "downloads status", "my downloads", "active downloads")) {
+            return CommandResult.Handled(ForgeDownloadStore.statusSummary(ctx))
+        }
+        if (lower in listOf("open downloads", "show downloads", "download manager")) {
+            ForgeDownloadService.openDownloadsTick.value = System.currentTimeMillis()
+            val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            if (launch != null) runCatching { ctx.startActivity(launch) }
+            return CommandResult.Handled("Opening Downloads.", dismissHud = true)
         }
 
         // ---- 12b. Escalate last question (or new one) to ChatGPT Temporary Chat ----
