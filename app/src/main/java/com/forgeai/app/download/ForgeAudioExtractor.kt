@@ -222,7 +222,7 @@ object ForgeAudioExtractor {
                 null
             )
             if (ForgeMusicLibrary.hasAudioPermission(ctx.applicationContext)) {
-                ForgeMusicLibrary.scan(ctx.applicationContext)
+                scope.launch { ForgeMusicLibrary.scan(ctx.applicationContext) }
             }
             outFile
         } catch (_: Throwable) {

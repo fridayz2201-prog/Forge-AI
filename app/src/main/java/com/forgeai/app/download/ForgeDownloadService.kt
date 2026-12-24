@@ -633,7 +633,7 @@ class ForgeDownloadService : Service() {
         )
         ForgeDownloadStore.recordCompleted(applicationContext, finalBytes)
         if (latest.extractAudioAfter) {
-            val extracted = ForgeAudioExtractor.extractAudioTrack(applicationContext, finalFile)
+            val extracted = ForgeAudioExtractor.extractAudioTrack(applicationContext, destFile)
             if (extracted != null) {
                 val cur = ForgeDownloadStore.getItems(applicationContext).firstOrNull { it.id == id }
                 if (cur != null) {

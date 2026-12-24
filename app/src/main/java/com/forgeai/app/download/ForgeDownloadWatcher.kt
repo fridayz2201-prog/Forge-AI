@@ -6,6 +6,10 @@ import android.os.Build
 import android.os.Environment
 import android.os.FileObserver
 import com.forgeai.app.music.ForgeMusicLibrary
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 
@@ -17,6 +21,7 @@ import java.util.Locale
  */
 object ForgeDownloadWatcher {
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val AUDIO_EXTS = setOf("mp3", "m4a", "flac", "wav", "ogg", "aac", "opus")
 
     @Volatile
@@ -78,7 +83,7 @@ object ForgeDownloadWatcher {
 
         MediaScannerConnection.scanFile(ctx, arrayOf(file.absolutePath), null) { _, _ ->
             if (ForgeMusicLibrary.hasAudioPermission(ctx)) {
-                ForgeMusicLibrary.scan(ctx)
+                scope.launch { ForgeMusicLibrary.scan(ctx) }
             }
         }
     }
