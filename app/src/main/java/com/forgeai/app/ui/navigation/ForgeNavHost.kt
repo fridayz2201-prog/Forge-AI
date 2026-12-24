@@ -53,6 +53,9 @@ sealed class ForgeRoute(val route: String, val label: String) {
     data object Chat : ForgeRoute("chat", "Chat")
     data object Music : ForgeRoute("music", "Music")
     data object Downloads : ForgeRoute("downloads", "Downloads")
+    data object Features : ForgeRoute("features", "Features")
+    data object TimeCalendar : ForgeRoute("time_calendar", "Time")
+    data object Files : ForgeRoute("files", "Files")
     data object Benchmark : ForgeRoute("benchmark", "Bench")
     data object Storage : ForgeRoute("storage", "Storage")
     data object Settings : ForgeRoute("settings", "Settings")
@@ -139,8 +142,7 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
         Triple(ForgeRoute.Dashboard, Icons.Filled.Home, "Home"),
         Triple(ForgeRoute.Library, Icons.Filled.FolderCopy, "Models"),
         Triple(ForgeRoute.Chat, Icons.Filled.Chat, "Chat"),
-        Triple(ForgeRoute.Music, Icons.Filled.MusicNote, "Music"),
-        Triple(ForgeRoute.Benchmark, Icons.Filled.Speed, "Bench"),
+        Triple(ForgeRoute.Features, Icons.Filled.Apps, "Features"),
         Triple(ForgeRoute.Settings, Icons.Filled.Settings, "Settings")
     )
 
@@ -292,6 +294,17 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
                         },
                         onGoToChat = { navController.navigate(ForgeRoute.Chat.route) }
                     )
+                }
+                composable(ForgeRoute.Features.route) {
+                    FeaturesScreen(
+                        onNavigate = { route -> navController.navigate(route) }
+                    )
+                }
+                composable(ForgeRoute.TimeCalendar.route) {
+                    TimeCalendarScreen()
+                }
+                composable(ForgeRoute.Files.route) {
+                    FileManagerScreen()
                 }
                 composable(ForgeRoute.Downloads.route) {
                     DownloadsScreen()

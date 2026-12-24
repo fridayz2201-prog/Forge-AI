@@ -345,6 +345,49 @@ object ForgeMusicLibrary {
         _state.value = cur.copy(recentIds = nextRecent, playCounts = nextCounts)
     }
 
+    /**
+     * Permanently deletes a song file from storage (MediaStore + direct File fallback)
+     * and removes it from FORGE Music's in-memory library & playlists.
+     */
+    fun deleteTrackFile(ctx: Context, track: Track): Boolean {
+        val appCtx = ctx.applicationContext
+        var deleted = false
+        runCatching {
+            val rows = appCtx.contentResolver.delete(Uri.parse(track.uriString), null, null)
+            if (rows > 0) deleted = true
+        }
+        if (!deleted && track.folderPath.isNotBlank()) {
+            val dir = java.io.File(track.folderPath)
+            val candidates = dir.listFiles()?.filter { f ->
+                f.isFile && f.nameWithoutExtension.equals(track.title, ignoreCase = true)
+            }.orEmpty()
+            for (c in candidates) {
+                if (runCatching { c.delete() }.getOrDefault(false)) {
+                    deleted = true
+                    android.media.MediaScannerConnection.scanFile(appCtx, arrayOf(c.absolutePath), null, null)
+                }
+            }
+        }
+        if (deleted) {
+            val cur = _state.value
+            val nextLiked = cur.likedIds - track.id
+            val nextRecent = cur.recentIds.filterNot { it == track.id }
+            val nextCounts = cur.playCounts - track.id
+            val nextPlaylists = cur.playlists.map { pl ->
+                if (track.id in pl.trackIds) pl.copy(trackIds = pl.trackIds.filterNot { it == track.id }) else pl
+            }
+            _state.value = cur.copy(
+                songs = cur.songs.filterNot { it.id == track.id },
+                likedIds = nextLiked,
+                recentIds = nextRecent,
+                playCounts = nextCounts,
+                playlists = nextPlaylists
+            )
+            savePlaylists(appCtx, nextPlaylists)
+        }
+        return deleted
+    }
+
     fun setTrackIncluded(ctx: Context, trackId: Long, include: Boolean) {
         val p = prefs(ctx)
         val inc = loadLongSet(p.getString(KEY_FORCE_INCLUDE, null)).toMutableSet()

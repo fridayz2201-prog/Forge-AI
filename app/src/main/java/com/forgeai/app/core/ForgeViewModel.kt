@@ -472,12 +472,19 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
         _uiState.update { it.copy(messages = msgs) }
     }
 
+    private fun buildLiveTimeLine(): String {
+        val fmt = java.text.SimpleDateFormat("EEEE, MMMM d, yyyy HH:mm", java.util.Locale.getDefault())
+        val tz = java.util.TimeZone.getDefault().id
+        return "Current local date and time: ${fmt.format(java.util.Date())} ($tz)."
+    }
+
     private fun buildSystemPromptWithMemory(): String {
         val base = _uiState.value.settings.defaultSystemPrompt.trim()
         val summary = runCatching { memoryVault.buildCoreSystemSummary() }.getOrDefault("")
         val parts = mutableListOf<String>()
         if (base.isNotEmpty()) parts.add(base)
         parts.add(ForgeAgent.AGENT_TOOL_PROMPT)
+        parts.add(buildLiveTimeLine())
         if (summary.isNotEmpty()) parts.add("Remember about the user:\n$summary")
         return parts.joinToString("\n\n")
     }

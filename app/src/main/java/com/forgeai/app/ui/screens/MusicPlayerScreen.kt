@@ -147,6 +147,7 @@ fun MusicPlayerScreen(aiModelLoaded: Boolean = false, onUnloadAi: () -> Unit = {
     var showFullPlayer by remember { mutableStateOf(false) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var playlistTargetTrack by remember { mutableStateOf<Track?>(null) }
+    var deleteTargetTrack by remember { mutableStateOf<Track?>(null) }
     var openPlaylistId by remember { mutableStateOf<String?>(null) }
     var openSmartList by remember { mutableStateOf<String?>(null) }
     var browseGroup by remember { mutableStateOf(BrowseGroup.ARTISTS) }
@@ -462,7 +463,8 @@ fun MusicPlayerScreen(aiModelLoaded: Boolean = false, onUnloadAi: () -> Unit = {
                                             onMarkNonSong = {
                                                 ForgeMusicLibrary.setTrackIncluded(ctx, track.id, include = false)
                                                 scope.launch { ForgeMusicLibrary.scan(ctx) }
-                                            }
+                                            },
+                                            onDeleteSong = { deleteTargetTrack = track }
                                         )
                                     }
                                 }
@@ -1092,7 +1094,8 @@ private fun TrackRow(
     onAddToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onMarkNonSong: (() -> Unit)? = null,
-    onRemoveFromList: (() -> Unit)? = null
+    onRemoveFromList: (() -> Unit)? = null,
+    onDeleteSong: (() -> Unit)? = null
 ) {
     var menuOpen by remember { mutableStateOf(false) }
 
@@ -1157,6 +1160,12 @@ private fun TrackRow(
                 }
                 if (onMarkNonSong != null) {
                     DropdownMenuItem(text = { Text("Hide (Not a Song)") }, onClick = { menuOpen = false; onMarkNonSong() })
+                }
+                if (onDeleteSong != null) {
+                    DropdownMenuItem(
+                        text = { Text("Delete File", color = Color(0xFFE07A7A)) },
+                        onClick = { menuOpen = false; onDeleteSong() }
+                    )
                 }
             }
         }
