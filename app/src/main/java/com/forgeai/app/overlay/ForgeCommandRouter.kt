@@ -155,7 +155,16 @@ object ForgeCommandRouter {
             return openSafe(ctx, i, "Opening SMS draft.")
         }
 
-        // ---- 9. Media Playback (FORGE Music built-in first, Mi Music fallback) ----
+        // ---- 9. Media Playback (FORGE Music built-in offline player) ----
+        if (lower in listOf("driver mode on", "turn on driver mode", "enable driver mode")) {
+            ForgeMusicService.setDriverMode(ctx, true)
+            val pct = ForgeMusicLibrary.loadDriverVolumePref(ctx)
+            return CommandResult.Handled("Driver Mode ON. Volume locked at $pct%.")
+        }
+        if (lower in listOf("driver mode off", "turn off driver mode", "disable driver mode")) {
+            ForgeMusicService.setDriverMode(ctx, false)
+            return CommandResult.Handled("Driver Mode OFF.")
+        }
         if (lower in listOf("pause", "pause music", "stop music")) {
             val music = ForgeMusicService.instance
             if (music != null && ForgeMusicService.playback.value.currentTrack != null) {
@@ -169,9 +178,9 @@ object ForgeCommandRouter {
             val songs = ForgeMusicLibrary.state.value.songs
             if (songs.isNotEmpty()) {
                 ForgeMusicService.playQueue(ctx, songs, (0 until songs.size).random(), shuffle = true)
-                return CommandResult.Handled("Shuffling your offline music in FORGE.", speak = true, dismissHud = true)
+                return CommandResult.Handled("Shuffling your music in FORGE.", speak = true, dismissHud = true)
             }
-            return openMiMusicAndPlay(ctx, shuffle = true)
+            return CommandResult.Handled("No songs loaded yet. Open the Music tab and tap Grant Permission & Scan.")
         }
         if (lower in listOf("play music", "resume music", "play song", "open music")) {
             val music = ForgeMusicService.instance
@@ -182,9 +191,9 @@ object ForgeCommandRouter {
             val songs = ForgeMusicLibrary.state.value.songs
             if (songs.isNotEmpty()) {
                 ForgeMusicService.playQueue(ctx, songs, 0, shuffle = false)
-                return CommandResult.Handled("Playing your offline music in FORGE.", speak = true, dismissHud = true)
+                return CommandResult.Handled("Playing your music in FORGE.", speak = true, dismissHud = true)
             }
-            return openMiMusicAndPlay(ctx, shuffle = false)
+            return CommandResult.Handled("No songs loaded yet. Open the Music tab and tap Grant Permission & Scan.")
         }
         if (lower in listOf("play", "resume")) {
             val music = ForgeMusicService.instance
@@ -602,40 +611,6 @@ object ForgeCommandRouter {
         }
     }
 
-    private fun openMiMusicAndPlay(ctx: Context, shuffle: Boolean): CommandResult {
-        val pm = ctx.packageManager
-        val launch = pm.getLaunchIntentForPackage("com.miui.player")
-            ?: run {
-                val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
-                val apps = pm.queryIntentActivities(mainIntent, 0)
-                val match = apps.firstOrNull {
-                    val name = it.loadLabel(pm).toString().lowercase(Locale.getDefault())
-                    name == "music" || name == "mi music" || name.contains("mi music") || name == "musik"
-                }
-                match?.let { pm.getLaunchIntentForPackage(it.activityInfo.packageName) }
-            }
-            ?: return CommandResult.Handled("Mi Music app not found on this device.")
-
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return try {
-            ctx.startActivity(launch)
-            val svc = ForgeAccessibilityService.instance
-            if (svc != null) {
-                svc.scheduleMiMusicAction(shuffle = shuffle, initialDelayMs = 1800L)
-                val msg = if (shuffle) "Opening Mi Music and shuffling your music." else "Opening Mi Music and playing."
-                CommandResult.Handled(msg, speak = true, dismissHud = true)
-            } else {
-                sendMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY)
-                CommandResult.Handled(
-                    "Opened Mi Music. Turn on FORGE Accessibility to auto-tap play.",
-                    speak = true,
-                    dismissHud = true
-                )
-            }
-        } catch (_: Exception) {
-            CommandResult.Handled("Could not open Mi Music.")
-        }
-    }
 
     private fun openInBrave(ctx: Context, url: String, okMsg: String): CommandResult {
         val uri = Uri.parse(url)

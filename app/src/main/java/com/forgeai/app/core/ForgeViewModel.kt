@@ -569,7 +569,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
         if (clean.isEmpty() || !ForgeNative.isLoaded) return
         viewModelScope.launch(Dispatchers.IO) {
           try {
-            // Run ALL Forge voice/app commands inside Chat mode too (Play YT, Brave, Mi Music, Auto Scroll, Alarm, ChatGPT, etc.)
+            // Run ALL Forge voice/app commands inside Chat mode too (Play YT, Brave, FORGE Music, Auto Scroll, Alarm, ChatGPT, etc.)
             var promptText = clean
             when (val cmd = ForgeCommandRouter.tryExecute(getApplication(), clean, lastChatUserQuery)) {
                 is CommandResult.Handled -> {
@@ -644,7 +644,9 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
 
             // Real Agent Loop (max 3 steps) with early-stop once a complete TOOL: line arrives.
             // Saves 2-5s per tool call on Snapdragon 732G and guarantees zero runaway loops.
-            for (step in 1..ForgeAgent.MAX_STEPS) {
+            val allowAgentTools = ForgeAgent.mightNeedTool(clean)
+            val maxSteps = if (allowAgentTools) ForgeAgent.MAX_STEPS else 1
+            for (step in 1..maxSteps) {
                 val streamSb = StringBuilder(512)
                 var lastUiPushMs = 0L
                 var earlyStoppedForTool = false
@@ -657,7 +659,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                             tokCount += 1
                             streamSb.append(token)
                             // Zero-allocation fast check: only allocate String when TOOL: ... } actually appears
-                            if (!earlyStoppedForTool && tokCount >= 5 && streamSb.length <= 240 &&
+                            if (allowAgentTools && !earlyStoppedForTool && tokCount >= 5 && streamSb.length <= 240 &&
                                 streamSb.indexOf("TOOL:") >= 0 && streamSb.indexOf("}") >= 0 &&
                                 ForgeAgent.hasCompleteToolLine(streamSb.toString())
                             ) {
@@ -684,7 +686,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 val obj = JSONObject(raw)
                 val fullOut = streamSb.toString().trim()
-                val toolCall = ForgeAgent.parseToolCall(fullOut)
+                val toolCall = if (allowAgentTools) ForgeAgent.parseToolCall(fullOut) else null
 
                 if (toolCall == null) {
                     if (!obj.optBoolean("ok") && !earlyStoppedForTool) {
