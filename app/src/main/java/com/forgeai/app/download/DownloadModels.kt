@@ -41,7 +41,9 @@ data class DownloadSettings(
     val autoStartShared: Boolean = true,
     val maxConcurrentFiles: Int = 2,
     val connectionsPerFile: Int = 4,
-    val wifiOnly: Boolean = false
+    val wifiOnly: Boolean = false,
+    val watchDownloadsFolder: Boolean = true,
+    val converterApiUrl: String = ""
 )
 
 data class DownloadSegment(
@@ -72,7 +74,8 @@ data class DownloadItem(
     val errorMessage: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val completedAt: Long = 0L,
-    val segments: List<DownloadSegment> = emptyList()
+    val segments: List<DownloadSegment> = emptyList(),
+    val extractAudioAfter: Boolean = false
 )
 
 data class DownloadSnapshot(

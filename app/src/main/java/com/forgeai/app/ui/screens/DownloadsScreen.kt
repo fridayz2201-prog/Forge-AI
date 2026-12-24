@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -275,7 +276,7 @@ fun DownloadsScreen() {
                     cardBg = cardBg,
                     softText = softText,
                     mutedText = mutedText,
-                    onUpdate = { ForgeDownloadStore.updateSettings(ctx, it) }
+                    onUpdate = { ForgeDownloadStore.updateSettings(ctx, it); ForgeDownloadWatcher.syncWithSettings(ctx) }
                 )
             }
         }
@@ -627,6 +628,21 @@ private fun DownloadSettingsTab(
                             onCheckedChange = { onUpdate(settings.copy(wifiOnly = it)) }
                         )
                     }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Watch Downloads/ folder", style = MaterialTheme.typography.bodyMedium, color = softText)
+                            Text("Auto-add browser-downloaded MP3s to FORGE Music (0% polling)", style = MaterialTheme.typography.labelSmall, color = mutedText)
+                        }
+                        Switch(
+                            checked = settings.watchDownloadsFolder,
+                            onCheckedChange = { onUpdate(settings.copy(watchDownloadsFolder = it)) }
+                        )
+                    }
                 }
             }
         }
@@ -668,6 +684,30 @@ private fun DownloadSettingsTab(
         }
 
         item {
+            var apiText by remember(settings.converterApiUrl) { mutableStateOf(settings.converterApiUrl) }
+            Surface(color = cardBg, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Audio Converter API (Optional)", style = MaterialTheme.typography.bodyMedium, color = softText)
+                    Text(
+                        "Direct video links convert to .m4a natively on your phone. For YouTube/social links, paste a Cobalt-compatible endpoint URL here.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = mutedText
+                    )
+                    OutlinedTextField(
+                        value = apiText,
+                        onValueChange = {
+                            apiText = it
+                            onUpdate(settings.copy(converterApiUrl = it.trim()))
+                        },
+                        placeholder = { Text("https://your-cobalt-instance.example") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+
+        item {
             Surface(color = cardBg, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Engine & Android Limits", style = MaterialTheme.typography.titleSmall, color = softText)
@@ -690,13 +730,20 @@ private fun mimeForFile(name: String): String {
     return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
 }
 
+private fun safeUriForFile(ctx: Context, f: File): Uri {
+    return runCatching {
+        FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
+    }.getOrElse { Uri.fromFile(f) }
+}
+
 private fun openDownloadedFile(ctx: Context, item: DownloadItem) {
     if (item.localPath.isBlank()) return
     val f = File(item.localPath)
     if (!f.exists()) return
     runCatching {
+        val uri = safeUriForFile(ctx, f)
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(Uri.fromFile(f), mimeForFile(item.filename))
+            setDataAndType(uri, mimeForFile(item.filename))
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         ctx.startActivity(Intent.createChooser(intent, "Open ${item.filename}"))
@@ -708,9 +755,10 @@ private fun shareDownloadedFile(ctx: Context, item: DownloadItem) {
     val f = File(item.localPath)
     if (!f.exists()) return
     runCatching {
+        val uri = safeUriForFile(ctx, f)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = mimeForFile(item.filename)
-            putExtra(Intent.EXTRA_STREAM, Uri.fromFile(f))
+            putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         ctx.startActivity(Intent.createChooser(intent, "Share ${item.filename}"))

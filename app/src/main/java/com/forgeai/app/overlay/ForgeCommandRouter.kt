@@ -13,6 +13,7 @@ import android.provider.Browser
 import android.provider.CalendarContract
 import android.provider.Settings
 import android.view.KeyEvent
+import com.forgeai.app.download.ForgeAudioExtractor
 import com.forgeai.app.download.ForgeDownloadService
 import com.forgeai.app.download.ForgeDownloadStore
 import com.forgeai.app.download.extractFirstUrl
@@ -251,6 +252,15 @@ object ForgeCommandRouter {
         }
 
         // ---- 12c. Download Manager (fast-lane) ----
+        val wantsAudio = lower.contains(" as mp3") || lower.contains(" to mp3") ||
+            lower.contains(" as audio") || lower.contains(" to audio") ||
+            lower.startsWith("extract audio ") || lower.startsWith("convert ")
+        if (wantsAudio && (lower.contains("http://") || lower.contains("https://"))) {
+            val url = extractFirstUrl(text)
+            if (url != null) {
+                return CommandResult.Handled(ForgeAudioExtractor.startAudioDownload(ctx, url))
+            }
+        }
         if (lower.startsWith("download ") && (lower.contains("http://") || lower.contains("https://"))) {
             val url = extractFirstUrl(text)
             if (url != null) {

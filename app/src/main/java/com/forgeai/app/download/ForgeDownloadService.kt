@@ -73,7 +73,7 @@ class ForgeDownloadService : Service() {
         var instance: ForgeDownloadService? = null
             private set
 
-        fun enqueueUrl(ctx: Context, rawUrl: String, customName: String? = null, autoStart: Boolean = true): DownloadItem? {
+        fun enqueueUrl(ctx: Context, rawUrl: String, customName: String? = null, autoStart: Boolean = true, extractAudioAfter: Boolean = false): DownloadItem? {
             val url = rawUrl.trim()
             if (!isValidDownloadUrl(url)) return null
             val appCtx = ctx.applicationContext
@@ -99,7 +99,8 @@ class ForgeDownloadService : Service() {
                 url = url,
                 filename = guessedName,
                 category = DownloadCategory.fromFilename(guessedName),
-                status = if (autoStart) DownloadStatus.QUEUED else DownloadStatus.PAUSED
+                status = if (autoStart) DownloadStatus.QUEUED else DownloadStatus.PAUSED,
+                extractAudioAfter = extractAudioAfter
             )
             ForgeDownloadStore.upsertItem(appCtx, item)
             if (autoStart) {
@@ -631,6 +632,26 @@ class ForgeDownloadService : Service() {
             persist = true
         )
         ForgeDownloadStore.recordCompleted(applicationContext, finalBytes)
+        if (latest.extractAudioAfter) {
+            val extracted = ForgeAudioExtractor.extractAudioTrack(applicationContext, finalFile)
+            if (extracted != null) {
+                val cur = ForgeDownloadStore.getItems(applicationContext).firstOrNull { it.id == id }
+                if (cur != null) {
+                    ForgeDownloadStore.upsertItem(
+                        applicationContext,
+                        cur.copy(
+                            filename = extracted.name,
+                            localPath = extracted.absolutePath,
+                            category = DownloadCategory.MUSIC,
+                            totalBytes = extracted.length(),
+                            downloadedBytes = extracted.length(),
+                            extractAudioAfter = false
+                        ),
+                        persist = true
+                    )
+                }
+            }
+        }
         postNotificationThrottled(force = true)
     }
 

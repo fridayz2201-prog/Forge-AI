@@ -72,6 +72,8 @@ object ForgeDownloadStore {
             .put("maxConcurrentFiles", clamped.maxConcurrentFiles)
             .put("connectionsPerFile", clamped.connectionsPerFile)
             .put("wifiOnly", clamped.wifiOnly)
+            .put("watchDownloadsFolder", clamped.watchDownloadsFolder)
+            .put("converterApiUrl", clamped.converterApiUrl.trim())
         prefs(ctx).edit().putString(KEY_SETTINGS, o.toString()).apply()
     }
 
@@ -154,6 +156,7 @@ object ForgeDownloadStore {
                 .put("errorMessage", it.errorMessage ?: "")
                 .put("createdAt", it.createdAt)
                 .put("completedAt", it.completedAt)
+                .put("extractAudioAfter", it.extractAudioAfter)
             val segArr = JSONArray()
             for (seg in it.segments) {
                 segArr.put(
@@ -179,7 +182,9 @@ object ForgeDownloadStore {
                 autoStartShared = o.optBoolean("autoStartShared", true),
                 maxConcurrentFiles = o.optInt("maxConcurrentFiles", 2).coerceIn(1, 4),
                 connectionsPerFile = o.optInt("connectionsPerFile", 4).coerceIn(1, 8),
-                wifiOnly = o.optBoolean("wifiOnly", false)
+                wifiOnly = o.optBoolean("wifiOnly", false),
+                watchDownloadsFolder = o.optBoolean("watchDownloadsFolder", true),
+                converterApiUrl = o.optString("converterApiUrl", "").trim()
             )
         }.getOrDefault(DownloadSettings())
     }
@@ -232,7 +237,8 @@ object ForgeDownloadStore {
                             errorMessage = o.optString("errorMessage", "").ifBlank { null },
                             createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                             completedAt = o.optLong("completedAt", 0L),
-                            segments = segs
+                            segments = segs,
+                            extractAudioAfter = o.optBoolean("extractAudioAfter", false)
                         )
                     )
                 }

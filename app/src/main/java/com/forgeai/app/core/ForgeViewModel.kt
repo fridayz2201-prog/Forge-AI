@@ -567,10 +567,10 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun sendChatMessage(text: String) {
         val clean = text.trim()
-        if (clean.isEmpty() || !ForgeNative.isLoaded) return
+        if (clean.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
           try {
-            // Run ALL Forge voice/app commands inside Chat mode too (Play YT, Brave, FORGE Music, Auto Scroll, Alarm, ChatGPT, etc.)
+            // Run ALL Forge voice/app commands inside Chat mode too — even when no AI model is loaded
             var promptText = clean
             when (val cmd = ForgeCommandRouter.tryExecute(getApplication(), clean, lastChatUserQuery)) {
                 is CommandResult.Handled -> {
@@ -590,6 +590,10 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                 is CommandResult.None -> {
                     lastChatUserQuery = clean
                 }
+            }
+            if (!ForgeNative.isLoaded) {
+                setBanner("Load an AI model to chat — fast commands like 'download <url>' already work offline.", false)
+                return@launch
             }
 
             var convId = _uiState.value.activeConversationId

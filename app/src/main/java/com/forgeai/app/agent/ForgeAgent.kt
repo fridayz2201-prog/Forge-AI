@@ -11,6 +11,7 @@ import android.provider.AlarmClock
 import android.provider.Browser
 import android.view.KeyEvent
 import com.forgeai.app.core.ForgeMemoryVault
+import com.forgeai.app.download.ForgeAudioExtractor
 import com.forgeai.app.download.ForgeDownloadService
 import com.forgeai.app.download.ForgeDownloadStore
 import com.forgeai.app.music.ForgeMusicLibrary
@@ -68,7 +69,7 @@ object ForgeAgent {
         "- read_screen {}\n" +
         "- point_at {\"label\":\"button\"}\n" +
         "- tap_button {\"label\":\"button\"}\n" +
-        "- download_file {\"url\":\"https://...\"}\n" +
+        "- download_file {\"url\":\"https://...\",\"as_audio\":true|false}\n" +
         "- download_ctrl {\"action\":\"pause|resume|status\"}"
 
     private val TOOL_LINE_REGEX = Regex("""(?im)^TOOL:\s*([a-z_]+)\s*(\{.*\})\s*$""")
@@ -181,7 +182,7 @@ object ForgeAgent {
                 "read_screen" -> execReadScreen()
                 "point_at" -> execPointAt(call.args.optString("label", ""))
                 "tap_button" -> execTapButton(call.args.optString("label", ""))
-                "download_file" -> execDownloadFile(ctx, call.args.optString("url", ""))
+                "download_file" -> execDownloadFile(ctx, call.args.optString("url", ""), call.args.optBoolean("as_audio", false))
                 "download_ctrl" -> execDownloadCtrl(ctx, call.args.optString("action", "status"))
                 else -> AgentExecResult(false, "Unknown tool: ${call.name}", call.name)
             }
@@ -401,9 +402,12 @@ object ForgeAgent {
         }
     }
 
-    private fun execDownloadFile(ctx: Context, url: String): AgentExecResult {
+    private fun execDownloadFile(ctx: Context, url: String, asAudio: Boolean): AgentExecResult {
         val clean = url.trim()
         if (clean.isEmpty()) return AgentExecResult(false, "Provide a valid http/https URL to download.", "download_file")
+        if (asAudio) {
+            return AgentExecResult(true, ForgeAudioExtractor.startAudioDownload(ctx, clean), "download_file")
+        }
         val item = ForgeDownloadService.enqueueUrl(ctx, clean, autoStart = true)
             ?: return AgentExecResult(false, "Invalid download URL: '$clean'.", "download_file")
         return AgentExecResult(true, "Queued download '${item.filename}'.", "download_file")

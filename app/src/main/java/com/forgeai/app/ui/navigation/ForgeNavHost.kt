@@ -17,6 +17,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.forgeai.app.core.ForgeViewModel
 import com.forgeai.app.download.ForgeDownloadService
+import com.forgeai.app.download.ForgeDownloadWatcher
 import com.forgeai.app.music.ForgeMusicLibrary
 import com.forgeai.app.music.ForgeMusicService
 import com.forgeai.app.overlay.ForgeOverlayService
@@ -54,6 +55,7 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
         if (ForgeMusicLibrary.hasAudioPermission(appCtx) && ForgeMusicLibrary.state.value.songs.isEmpty()) {
             ForgeMusicLibrary.scan(appCtx)
         }
+        ForgeDownloadWatcher.syncWithSettings(appCtx)
     }
 
     LaunchedEffect(handoffLive) {
