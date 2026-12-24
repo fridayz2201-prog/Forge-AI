@@ -14,6 +14,7 @@ import android.provider.CalendarContract
 import android.provider.Settings
 import android.view.KeyEvent
 import com.forgeai.app.download.ForgeAudioExtractor
+import com.forgeai.app.files.ForgeFileOps
 import com.forgeai.app.download.ForgeDownloadService
 import com.forgeai.app.download.ForgeDownloadStore
 import com.forgeai.app.download.extractFirstUrl
@@ -326,6 +327,104 @@ object ForgeCommandRouter {
                 ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             if (launch != null) runCatching { ctx.startActivity(launch) }
             return CommandResult.Handled("Opening Downloads.", dismissHud = true)
+        }
+
+        // ---- 12d. Full File Manager Engine (all 20 fast-lane commands) ----
+        if (lower in listOf("confirm delete", "yes delete", "confirm deletion")) {
+            return CommandResult.Handled(ForgeFileOps.confirmPendingDelete())
+        }
+        if (lower in listOf("cancel delete", "abort delete", "no delete")) {
+            return CommandResult.Handled(ForgeFileOps.cancelPendingDelete())
+        }
+        if (lower in listOf("clear selection", "unselect all", "deselect all")) {
+            return CommandResult.Handled(ForgeFileOps.clearSelection())
+        }
+        if (lower in listOf("find largest files", "largest files", "biggest files")) {
+            return CommandResult.Handled(ForgeFileOps.findLargestFiles())
+        }
+        if (lower in listOf("find largest folders", "largest folders", "biggest folders", "heavy folders")) {
+            return CommandResult.Handled(ForgeFileOps.findLargestFolders())
+        }
+        if (lower in listOf("find empty folders", "empty folders")) {
+            return CommandResult.Handled(ForgeFileOps.findEmptyFolders())
+        }
+        if (lower in listOf("find duplicate files", "find duplicates", "duplicate files")) {
+            return CommandResult.Handled(ForgeFileOps.findDuplicateFiles())
+        }
+        Regex("""(?i)(?:find|search)\s+old\s+files(?:\s+older\s+than\s+(\d+)\s*days?)?""").find(text)?.let { m ->
+            val days = m.groupValues[1].toIntOrNull() ?: 30
+            return CommandResult.Handled(ForgeFileOps.findOldFiles(days))
+        }
+        Regex("""(?i)(?:search|find)\s+(?:every\s+)?files?\s+(?:that\s+)?starts?\s+with\s+(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.searchStartsWith(m.groupValues[1].trim().trimEnd('.')))
+        }
+        Regex("""(?i)(?:search|find)\s+(?:every\s+)?files?\s+(?:that\s+)?ends?\s+with\s+(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.searchEndsWith(m.groupValues[1].trim().trimEnd('.')))
+        }
+        Regex("""(?i)(?:search|find)\s+files?\s+(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.searchContains(m.groupValues[1].trim()))
+        }
+        Regex("""(?i)^folder\s+size\s+(?:of\s+)?(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.folderSize(m.groupValues[1].trim()))
+        }
+        Regex("""(?i)^list\s+files?\s+(?:in\s+)?(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.listFolder(m.groupValues[1].trim()))
+        }
+        Regex("""(?i)^file\s+info\s+(?:for\s+|of\s+)?(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.fileInfo(m.groupValues[1].trim()))
+        }
+        Regex("""(?i)^open\s+file\s+(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.openFile(ctx, m.groupValues[1].trim()))
+        }
+        Regex("""(?i)^select\s+files?\s+(.+)$""").find(text)?.let { m ->
+            val pat = m.groupValues[1].trim()
+            val mapped = when {
+                pat.lowercase(Locale.getDefault()).startsWith("starting with ") -> "starts:" + pat.substring(14).trim()
+                pat.lowercase(Locale.getDefault()).startsWith("starts with ") -> "starts:" + pat.substring(12).trim()
+                pat.lowercase(Locale.getDefault()).startsWith("ending with ") -> "ends:" + pat.substring(12).trim()
+                pat.lowercase(Locale.getDefault()).startsWith("ends with ") -> "ends:" + pat.substring(10).trim()
+                else -> pat
+            }
+            return CommandResult.Handled(ForgeFileOps.selectByPattern(mapped))
+        }
+        Regex("""(?i)^move\s+selected\s+to\s+(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.moveSelected(m.groupValues[1].trim()))
+        }
+        Regex("""(?i)^move\s+file\s+(.+?)\s+to\s+(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.moveSingle(m.groupValues[1].trim(), m.groupValues[2].trim()))
+        }
+        Regex("""(?i)^copy\s+selected\s+to\s+(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.copySelected(m.groupValues[1].trim()))
+        }
+        Regex("""(?i)^copy\s+file\s+(.+?)\s+to\s+(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.copySingle(m.groupValues[1].trim(), m.groupValues[2].trim()))
+        }
+        Regex("""(?i)^rename\s+file\s+(.+?)\s+to\s+(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.renameSingle(m.groupValues[1].trim(), m.groupValues[2].trim()))
+        }
+        Regex("""(?i)^create\s+folder\s+(.+?)(?:\s+in\s+(.+))?$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.createFolder(m.groupValues[1].trim(), m.groupValues[2].trim()))
+        }
+        if (lower in listOf("zip selected", "compress selected")) {
+            return CommandResult.Handled(ForgeFileOps.zipSelected())
+        }
+        Regex("""(?i)^(?:zip|compress)\s+(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.zipSingle(m.groupValues[1].trim()))
+        }
+        Regex("""(?i)^(?:unzip|extract)\s+(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.unzipSingle(m.groupValues[1].trim()))
+        }
+        if (lower in listOf("delete selected", "remove selected")) {
+            return CommandResult.Handled(ForgeFileOps.stageDelete("selected"))
+        }
+        Regex("""(?i)^delete\s+(?:every\s+)?files?\s+(?:that\s+)?starts?\s+with\s+(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.stageDelete("starts:" + m.groupValues[1].trim()))
+        }
+        Regex("""(?i)^delete\s+(?:every\s+)?files?\s+(?:that\s+)?ends?\s+with\s+(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.stageDelete("ends:" + m.groupValues[1].trim()))
+        }
+        Regex("""(?i)^delete\s+file\s+(.+)$""").find(text)?.let { m ->
+            return CommandResult.Handled(ForgeFileOps.stageDelete(m.groupValues[1].trim()))
         }
 
         // ---- 12b. Escalate last question (or new one) to ChatGPT Temporary Chat ----

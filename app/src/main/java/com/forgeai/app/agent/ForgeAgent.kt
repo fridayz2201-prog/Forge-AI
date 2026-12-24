@@ -12,6 +12,7 @@ import android.provider.Browser
 import android.view.KeyEvent
 import com.forgeai.app.core.ForgeMemoryVault
 import com.forgeai.app.download.ForgeAudioExtractor
+import com.forgeai.app.files.ForgeFileOps
 import com.forgeai.app.download.ForgeDownloadService
 import com.forgeai.app.download.ForgeDownloadStore
 import com.forgeai.app.music.ForgeMusicLibrary
@@ -70,7 +71,8 @@ object ForgeAgent {
         "- point_at {\"label\":\"button\"}\n" +
         "- tap_button {\"label\":\"button\"}\n" +
         "- download_file {\"url\":\"https://...\",\"as_audio\":true|false}\n" +
-        "- download_ctrl {\"action\":\"pause|resume|status\"}"
+        "- download_ctrl {\"action\":\"pause|resume|status\"}\n" +
+        "- file_op {\"op\":\"search|starts|ends|largest|largest_dirs|empty_dirs|dupes|old|size|list|info|open|select|move|copy|rename|mkdir|zip|unzip|delete\",\"q\":\"...\",\"to\":\"...\"}"
 
     private val TOOL_LINE_REGEX = Regex("""(?im)^TOOL:\s*([a-z_]+)\s*(\{.*\})\s*$""")
 
@@ -84,7 +86,8 @@ object ForgeAgent {
         "battery", "charge", "what time", "current time", "what date", "today's date",
         "remember ", "don't forget", "save note", "save fact", "my preference",
         "on screen", "my screen", "what's on", "tap ", "click ", "press ", "point at", "where is", "show me where",
-        "download", "pause download", "resume download", "downloads"
+        "download", "pause download", "resume download", "downloads",
+        "file", "folder", "zip", "unzip", "delete", "move ", "copy ", "rename ", "duplicate", "empty folder", "largest", "select "
     )
 
     /**
@@ -112,7 +115,8 @@ object ForgeAgent {
         "point_at",
         "tap_button",
         "download_file",
-        "download_ctrl"
+        "download_ctrl",
+        "file_op"
     )
 
     /**
@@ -138,7 +142,8 @@ object ForgeAgent {
      * Risky tools pause and ask the user Allow/Cancel before running.
      */
     fun isRisky(call: AgentToolCall): Boolean {
-        return call.name == "tap_button" || call.name == "set_alarm"
+        return call.name == "tap_button" || call.name == "set_alarm" ||
+            (call.name == "file_op" && call.args.optString("op", "").lowercase(Locale.getDefault()) in setOf("delete", "move"))
     }
 
     fun describeForConfirm(call: AgentToolCall): String {
@@ -149,6 +154,7 @@ object ForgeAgent {
                 val m = call.args.optInt("minute", 0)
                 String.format(Locale.getDefault(), "Set alarm for %02d:%02d?", h, m)
             }
+            "file_op" -> "File ${call.args.optString("op", "")}: '${call.args.optString("q", "")}' ${call.args.optString("to", "").let { if (it.isNotBlank()) "-> '$it'" else "" }}?"
             else -> "Run ${call.name}?"
         }
     }
@@ -184,6 +190,7 @@ object ForgeAgent {
                 "tap_button" -> execTapButton(call.args.optString("label", ""))
                 "download_file" -> execDownloadFile(ctx, call.args.optString("url", ""), call.args.optBoolean("as_audio", false))
                 "download_ctrl" -> execDownloadCtrl(ctx, call.args.optString("action", "status"))
+                "file_op" -> execFileOp(ctx, call.args)
                 else -> AgentExecResult(false, "Unknown tool: ${call.name}", call.name)
             }
         } catch (t: Throwable) {
@@ -426,6 +433,14 @@ object ForgeAgent {
             "status" -> AgentExecResult(true, ForgeDownloadStore.statusSummary(ctx), "download_ctrl")
             else -> AgentExecResult(false, "Use action pause, resume, or status.", "download_ctrl")
         }
+    }
+
+    private fun execFileOp(ctx: Context, args: JSONObject): AgentExecResult {
+        val op = args.optString("op", "search")
+        val q = args.optString("q", "")
+        val to = args.optString("to", "")
+        val out = ForgeFileOps.executeOp(ctx, op, q, to)
+        return AgentExecResult(true, out, "file_op")
     }
 
     private fun execTapButton(label: String): AgentExecResult {
