@@ -679,7 +679,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                 ForgeContextEye.buildCompactLine(
                     getApplication<Application>(),
                     loadedModelName = _uiState.value.dashboard.loadedModelName,
-                    contextSize = _uiState.value.settings.contextSize
+                    contextSize = _uiState.value.settings.contextLength
                 )
             }.getOrDefault("")
             val recalled = runCatching { memoryVault.recallRelevant(clean) }.getOrDefault(emptyList())
