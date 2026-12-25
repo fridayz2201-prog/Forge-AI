@@ -1,5 +1,10 @@
 package com.forgeai.app.ui.screens
 
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import android.speech.tts.TextToSpeech
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -11,6 +16,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,6 +35,7 @@ import com.forgeai.app.download.ForgeDownloadStore
 import com.forgeai.app.download.formatSpeed
 import com.forgeai.app.music.ForgeMusicLibrary
 import com.forgeai.app.music.ForgeMusicService
+import com.forgeai.app.overlay.ForgeOverlayService
 import com.forgeai.app.ui.navigation.ForgeRoute
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -58,6 +65,36 @@ fun FeaturesScreen(
     var driverOn by remember { mutableStateOf(ForgeMusicLibrary.loadDriverModePref(ctx)) }
     var driverVol by remember { mutableIntStateOf(ForgeMusicLibrary.loadDriverVolumePref(ctx)) }
     var shizukuStatus by remember { mutableStateOf(ForgeShizukuBridge.getStatus(ctx)) }
+    val overlayPrefs = remember { ctx.getSharedPreferences("forge_overlay_prefs", Context.MODE_PRIVATE) }
+    var showVoiceDialog by remember { mutableStateOf(false) }
+    var savedVoiceName by remember { mutableStateOf(overlayPrefs.getString("voice_name", "").orEmpty()) }
+    var voiceRate by remember { mutableFloatStateOf(overlayPrefs.getFloat("voice_rate", 1.0f)) }
+    var voicePitch by remember { mutableFloatStateOf(overlayPrefs.getFloat("voice_pitch", 1.0f)) }
+    var availableVoices by remember { mutableStateOf<List<String>>(emptyList()) }
+    var previewTts by remember { mutableStateOf<TextToSpeech?>(null) }
+
+    DisposableEffect(showVoiceDialog) {
+        if (showVoiceDialog) {
+            var localTts: TextToSpeech? = null
+            localTts = TextToSpeech(ctx) { st ->
+                if (st == TextToSpeech.SUCCESS) {
+                    val list = runCatching {
+                        localTts?.voices
+                            ?.sortedBy { it.name }
+                            ?.map { it.name }
+                            .orEmpty()
+                    }.getOrDefault(emptyList())
+                    availableVoices = list
+                }
+            }
+            previewTts = localTts
+        }
+        onDispose {
+            runCatching { previewTts?.stop() }
+            runCatching { previewTts?.shutdown() }
+            previewTts = null
+        }
+    }
 
     val dlActive = dlSnap.items.count { it.status == DownloadStatus.DOWNLOADING }
     val dlSpeed = dlSnap.items.filter { it.status == DownloadStatus.DOWNLOADING }.sumOf { it.speedBps }
@@ -203,6 +240,36 @@ fun FeaturesScreen(
                             )
                         }
                     }
+
+                    HorizontalDivider(color = Color(0xFF283142))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, tint = driverBlue)
+                            Column {
+                                Text("HUD Voice", style = MaterialTheme.typography.titleSmall, color = softText)
+                                Text(
+                                    if (savedVoiceName.isBlank()) "System default • ${String.format(Locale.US, "%.1fx", voiceRate)}"
+                                    else "${savedVoiceName.take(26)} • ${String.format(Locale.US, "%.1fx", voiceRate)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        TextButton(onClick = { showVoiceDialog = true }) {
+                            Text("Options")
+                        }
+                    }
                 }
             }
         }
@@ -253,5 +320,105 @@ fun FeaturesScreen(
                 if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
         }
+    }
+
+    if (showVoiceDialog) {
+        AlertDialog(
+            onDismissRequest = { showVoiceDialog = false },
+            title = { Text("HUD Voice Options") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Speed: ${String.format(Locale.US, "%.2fx", voiceRate)}",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    Slider(
+                        value = voiceRate,
+                        onValueChange = { v ->
+                            voiceRate = v
+                            overlayPrefs.edit().putFloat("voice_rate", v).apply()
+                            ForgeOverlayService.instance?.applySavedVoice()
+                        },
+                        valueRange = 0.7f..1.6f
+                    )
+                    Text(
+                        "Pitch: ${String.format(Locale.US, "%.2fx", voicePitch)}",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    Slider(
+                        value = voicePitch,
+                        onValueChange = { v ->
+                            voicePitch = v
+                            overlayPrefs.edit().putFloat("voice_pitch", v).apply()
+                            ForgeOverlayService.instance?.applySavedVoice()
+                        },
+                        valueRange = 0.7f..1.4f
+                    )
+                    Text(
+                        "Tip: Install Sherpa-ONNX TTS Engine with Kokoro-82M or Piper to get studio-grade offline voices right in this list.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 220.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        item {
+                            TextButton(
+                                onClick = {
+                                    savedVoiceName = ""
+                                    overlayPrefs.edit().remove("voice_name").apply()
+                                    ForgeOverlayService.instance?.applySavedVoice()
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    if (savedVoiceName.isBlank()) "✓ System Default" else "System Default",
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                        items(availableVoices) { vName ->
+                            TextButton(
+                                onClick = {
+                                    savedVoiceName = vName
+                                    overlayPrefs.edit().putString("voice_name", vName).apply()
+                                    ForgeOverlayService.instance?.applySavedVoice()
+                                    val t = previewTts
+                                    if (t != null) {
+                                        val match = runCatching { t.voices?.firstOrNull { it.name == vName } }.getOrNull()
+                                        if (match != null) runCatching { t.voice = match }
+                                        runCatching { t.setSpeechRate(voiceRate); t.setPitch(voicePitch) }
+                                        runCatching { t.speak("Yes sir, ready.", TextToSpeech.QUEUE_FLUSH, null, "preview") }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    if (savedVoiceName == vName) "✓ $vName" else vName,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showVoiceDialog = false }) { Text("Done") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    runCatching {
+                        ctx.startActivity(Intent("com.android.settings.TTS_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }.onFailure {
+                        runCatching {
+                            ctx.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    }
+                }) { Text("TTS Engine") }
+            }
+        )
     }
 }

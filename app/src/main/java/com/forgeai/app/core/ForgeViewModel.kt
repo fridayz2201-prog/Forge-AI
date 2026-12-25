@@ -678,6 +678,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
             val ctxLine = runCatching {
                 ForgeContextEye.buildCompactLine(
                     getApplication<Application>(),
+                    userQuery = clean,
                     loadedModelName = _uiState.value.dashboard.loadedModelName,
                     contextSize = _uiState.value.settings.contextLength
                 )
@@ -720,7 +721,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                                 return
                             }
                             val now = System.currentTimeMillis()
-                            if (tokCount == 1 || now - lastUiPushMs >= 60L) {
+                            if (tokCount == 1 || now - lastUiPushMs >= 100L) {
                                 lastUiPushMs = now
                                 val snapshot = streamSb.toString()
                                 val elapsedSec = ((now - genStartMs) / 1000.0).coerceAtLeast(0.05)

@@ -208,6 +208,18 @@ fun FileManagerScreen() {
                 }
             }
             Row {
+                if (entries.isNotEmpty()) {
+                    val allSelected = entries.all { it.absolutePath in selectedPaths }
+                    IconButton(onClick = {
+                        selectedPaths = if (allSelected) emptySet() else entries.map { it.absolutePath }.toSet()
+                    }) {
+                        Icon(
+                            if (allSelected) Icons.Filled.Deselect else Icons.Filled.SelectAll,
+                            contentDescription = if (allSelected) "Deselect all" else "Select all",
+                            tint = if (allSelected) accent else softText
+                        )
+                    }
+                }
                 if (selectionMode) {
                     IconButton(onClick = { selectedPaths = emptySet() }) {
                         Icon(Icons.Filled.Close, contentDescription = "Clear selection", tint = softText)

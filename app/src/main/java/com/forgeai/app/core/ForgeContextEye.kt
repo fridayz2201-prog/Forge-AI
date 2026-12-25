@@ -31,212 +31,186 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Zero-polling, zero-RAM-overhead ambient context reader.
- * Reads phone state ONLY when the user sends a prompt (takes ~1–5 ms).
- * Produces one compact ~45–65 token line omitting empty/default fields.
+ * Ultra-fast, zero-polling ambient context engine.
+ * Always emits only a tiny ~8-token clock tag so Qwen prefill stays instant.
+ * Extra phone signals (battery, RAM, disk, calendar, audio, clipboard, app)
+ * are read and attached ONLY when the user's message actually asks about them.
  */
 object ForgeContextEye {
 
     fun buildCompactLine(
         ctx: Context,
+        userQuery: String = "",
         loadedModelName: String? = null,
         contextSize: Int? = null
     ): String {
-        val parts = ArrayList<String>(14)
+        val q = userQuery.lowercase(Locale.getDefault())
+        val parts = ArrayList<String>(6)
         val now = Date()
         val cal = Calendar.getInstance()
 
-        // 1. Exact date, weekday, time & timezone + 2. Time-of-day label
-        val dateStr = SimpleDateFormat("EEE MMM d, yyyy HH:mm", Locale.getDefault()).format(now)
-        val tzShort = TimeZone.getDefault().getDisplayName(false, TimeZone.SHORT, Locale.getDefault())
+        // Always-on tiny clock tag (~8 tokens, <0.1 ms, zero IPC)
+        val dateStr = SimpleDateFormat("EEE MMM d HH:mm", Locale.getDefault()).format(now)
         val hour = cal.get(Calendar.HOUR_OF_DAY)
         val period = when (hour) {
-            in 5..11 -> "morning"
-            in 12..16 -> "afternoon"
-            in 17..21 -> "evening"
-            else -> "late night"
+            in 5..11 -> "morn"
+            in 12..16 -> "aft"
+            in 17..21 -> "eve"
+            else -> "night"
         }
-        parts.add("$dateStr $tzShort ($period)")
+        parts.add("$dateStr $period")
 
-        // 3. Next alarm
-        runCatching {
-            val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            val next = am.nextAlarmClock?.triggerTime ?: 0L
-            if (next > System.currentTimeMillis()) {
-                val alarmStr = SimpleDateFormat("EEE HH:mm", Locale.getDefault()).format(Date(next))
-                parts.add("Alarm: $alarmStr")
+        // Only run heavier lookups when the query actually cares about them
+        val wantSchedule = q.contains("alarm") || q.contains("event") || q.contains("calendar") ||
+            q.contains("schedule") || q.contains("meeting") || q.contains("remind") || q.contains("tomorrow")
+        val wantPower = q.contains("bat") || q.contains("charg") || q.contains("power") ||
+            q.contains("hot") || q.contains("temp") || q.contains("drain") || q.contains("percent") || q.contains("dnd")
+        val wantPerf = q.contains("ram") || q.contains("mem") || q.contains("slow") ||
+            q.contains("lag") || q.contains("speed") || q.contains("model") || q.contains("ctx")
+        val wantDisk = q.contains("disk") || q.contains("storage") || q.contains("space") ||
+            q.contains("full") || q.contains("gb") || q.contains("size") || q.contains("file")
+        val wantNet = q.contains("wifi") || q.contains("wi-fi") || q.contains("net") ||
+            q.contains("data") || q.contains("online") || q.contains("offline") || q.contains("signal")
+        val wantAudio = q.contains("music") || q.contains("song") || q.contains("vol") ||
+            q.contains("sound") || q.contains("audio") || q.contains("bluetooth") || q.contains("silent") || q.contains("driver")
+        val wantBright = q.contains("bright") || q.contains("screen") || q.contains("dim") || q.contains("dark")
+        val wantApp = q.contains("app") || q.contains("screen") || q.contains("this") || q.contains("here") || q.contains("what is")
+        val wantDl = q.contains("download") || q.contains("dl")
+        val wantClip = q.contains("clip") || q.contains("paste") || q.contains("copy") || q.contains("copied") || q.contains("summarize")
+
+        if (wantSchedule) {
+            runCatching {
+                val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                val next = am.nextAlarmClock?.triggerTime ?: 0L
+                if (next > System.currentTimeMillis()) {
+                    parts.add("Alarm:${SimpleDateFormat("EEE HH:mm", Locale.getDefault()).format(Date(next))}")
+                }
             }
-        }
-
-        // 4. Today's calendar event (only if READ_CALENDAR already granted)
-        runCatching {
-            val endOfDay = (cal.clone() as Calendar).apply {
-                set(Calendar.HOUR_OF_DAY, 23)
-                set(Calendar.MINUTE, 59)
-                set(Calendar.SECOND, 59)
-            }.timeInMillis
-            val sel = "${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} <= ?"
-            val args = arrayOf(System.currentTimeMillis().toString(), endOfDay.toString())
-            ctx.contentResolver.query(
-                CalendarContract.Events.CONTENT_URI,
-                arrayOf(CalendarContract.Events.TITLE, CalendarContract.Events.DTSTART),
-                sel,
-                args,
-                "${CalendarContract.Events.DTSTART} ASC"
-            )?.use { c ->
-                if (c.moveToFirst()) {
-                    val title = c.getString(0)?.trim()?.take(28).orEmpty()
-                    val t = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(c.getLong(1)))
-                    if (title.isNotEmpty()) parts.add("Next event: $title ($t)")
+            runCatching {
+                val endOfDay = (cal.clone() as Calendar).apply {
+                    set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59); set(Calendar.SECOND, 59)
+                }.timeInMillis
+                ctx.contentResolver.query(
+                    CalendarContract.Events.CONTENT_URI,
+                    arrayOf(CalendarContract.Events.TITLE, CalendarContract.Events.DTSTART),
+                    "${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} <= ?",
+                    arrayOf(System.currentTimeMillis().toString(), endOfDay.toString()),
+                    "${CalendarContract.Events.DTSTART} ASC"
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val t = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(c.getLong(1)))
+                        val title = c.getString(0)?.trim()?.take(24).orEmpty()
+                        if (title.isNotEmpty()) parts.add("Event:$title($t)")
+                    }
                 }
             }
         }
 
-        // 5. Battery % & charging + 6. Temperature
-        runCatching {
-            val batt = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            if (batt != null) {
-                val level = batt.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-                val scale = batt.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
-                val pct = (level * 100) / scale
-                val status = batt.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-                val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                    status == BatteryManager.BATTERY_STATUS_FULL
-                val tempC = batt.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f
-                val chg = if (charging) "+" else ""
-                val tempStr = if (tempC > 0f) " ${tempC.toInt()}C" else ""
-                parts.add("Bat: $pct%$chg$tempStr")
+        if (wantPower) {
+            runCatching {
+                val batt = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                if (batt != null) {
+                    val lvl = batt.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                    val sc = batt.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+                    val status = batt.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                    val chg = if (status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL) "+" else ""
+                    val tempC = batt.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10
+                    parts.add("Bat:${(lvl * 100) / sc}%$chg ${tempC}C")
+                }
+            }
+            runCatching {
+                val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+                if (pm.isPowerSaveMode) parts.add("PowerSave:ON")
+            }
+            runCatching {
+                val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                if (nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL) parts.add("DND:ON")
             }
         }
 
-        // 7. Free RAM
-        runCatching {
-            val actMgr = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-            val mi = ActivityManager.MemoryInfo()
-            actMgr.getMemoryInfo(mi)
-            val freeGb = mi.availMem / (1024.0 * 1024.0 * 1024.0)
-            parts.add(String.format(Locale.US, "RAM: %.1fG free", freeGb))
-        }
-
-        // 8. Free storage
-        runCatching {
-            val sf = StatFs(Environment.getDataDirectory().path)
-            val freeGb = (sf.availableBlocksLong * sf.blockSizeLong) / (1024.0 * 1024.0 * 1024.0)
-            parts.add(String.format(Locale.US, "Disk: %.0fG free", freeGb))
-        }
-
-        // 9. Power Save / DND
-        runCatching {
-            val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
-            if (pm.isPowerSaveMode) parts.add("PowerSave: ON")
-        }
-        runCatching {
-            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL) {
-                parts.add("DND: ON")
+        if (wantPerf) {
+            runCatching {
+                val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                val mi = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(mi)
+                parts.add(String.format(Locale.US, "RAM:%.1fG", mi.availMem / (1024.0 * 1024.0 * 1024.0)))
+            }
+            if (!loadedModelName.isNullOrBlank()) {
+                val c = if (contextSize != null && contextSize > 0) " c$contextSize" else ""
+                parts.add("Model:${loadedModelName.removeSuffix(".gguf").take(18)}$c")
             }
         }
 
-        // 10. Network state
-        runCatching {
-            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-            val net = when {
-                caps == null -> "Offline"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobile"
-                else -> "Online"
-            }
-            parts.add("Net: $net")
-        }
-
-        // 11. Headphones / Bluetooth audio + 12. Ringer & media volume %
-        runCatching {
-            val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val outputs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            val bt = outputs.any {
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-            }
-            val wired = outputs.any {
-                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-            }
-            if (bt) parts.add("Audio: BT")
-            else if (wired) parts.add("Audio: Wired")
-
-            val ringer = when (audio.ringerMode) {
-                AudioManager.RINGER_MODE_SILENT -> "Silent"
-                AudioManager.RINGER_MODE_VIBRATE -> "Vibrate"
-                else -> null
-            }
-            val maxV = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-            val curV = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-            val volPct = (curV * 100) / maxV
-            if (ringer != null) parts.add("$ringer Vol:$volPct%") else parts.add("Vol:$volPct%")
-        }
-
-        // 13. Screen brightness %
-        runCatching {
-            val b = Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
-            val pct = ((b * 100) / 255).coerceIn(0, 100)
-            parts.add("Bright:$pct%")
-        }
-
-        // 14. Active foreground app (via AccessibilityService if enabled)
-        runCatching {
-            val pkg = ForgeAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString()
-            if (!pkg.isNullOrBlank()) {
-                val label = pkg.substringAfterLast('.')
-                parts.add("App:$label")
+        if (wantDisk) {
+            runCatching {
+                val sf = StatFs(Environment.getDataDirectory().path)
+                val freeGb = (sf.availableBlocksLong * sf.blockSizeLong) / (1024.0 * 1024.0 * 1024.0)
+                parts.add(String.format(Locale.US, "Disk:%.0fG", freeGb))
             }
         }
 
-        // 15. Currently playing song + 16. Driver Mode
-        val play = ForgeMusicService.playback.value
-        play.currentTrack?.let { tr ->
-            val st = if (play.isPlaying) "playing" else "paused"
-            parts.add("Music:${tr.title.take(28)}($st)")
-        }
-        if (ForgeMusicLibrary.loadDriverModePref(ctx)) {
-            val vol = ForgeMusicLibrary.loadDriverVolumePref(ctx)
-            parts.add("Driver:ON(${vol}%)")
-        }
-
-        // 17. Active downloads (omit when 0)
-        runCatching {
-            val dl = ForgeDownloadStore.snapshot.value.items.filter { it.status == DownloadStatus.DOWNLOADING }
-            if (dl.isNotEmpty()) {
-                val spd = formatSpeed(dl.sumOf { it.speedBps })
-                parts.add("DL:${dl.size}($spd)")
+        if (wantNet) {
+            runCatching {
+                val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+                val net = when {
+                    caps == null -> "Off"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "WiFi"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cell"
+                    else -> "On"
+                }
+                parts.add("Net:$net")
             }
         }
 
-        // 18. Short clipboard preview (single line, max 60 chars, only if non-empty)
-        runCatching {
-            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()
-                ?.replace('\n', ' ')?.replace('\r', ' ')?.trim().orEmpty()
-            if (clip.isNotEmpty()) {
-                parts.add("Clip:'${clip.take(60)}'")
+        if (wantAudio) {
+            runCatching {
+                val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val maxV = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val pct = (audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100) / maxV
+                parts.add("Vol:$pct%")
+                val outputs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                if (outputs.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }) {
+                    parts.add("BT:On")
+                }
+            }
+            ForgeMusicService.playback.value.currentTrack?.let { tr ->
+                val st = if (ForgeMusicService.playback.value.isPlaying) "play" else "pause"
+                parts.add("Song:${tr.title.take(22)}($st)")
+            }
+            if (ForgeMusicLibrary.loadDriverModePref(ctx)) parts.add("Driver:ON")
+        }
+
+        if (wantBright) {
+            runCatching {
+                val b = Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+                parts.add("Bright:${((b * 100) / 255).coerceIn(0, 100)}%")
             }
         }
 
-        // 19. Orientation & loaded model
-        val orient = if (ctx.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) "land" else null
-        if (orient != null) parts.add(orient)
-        if (!loadedModelName.isNullOrBlank()) {
-            val m = loadedModelName.removeSuffix(".gguf").take(20)
-            val ctxInfo = if (contextSize != null && contextSize > 0) " c$contextSize" else ""
-            parts.add("Model:$m$ctxInfo")
+        if (wantApp) {
+            runCatching {
+                val pkg = ForgeAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString()
+                if (!pkg.isNullOrBlank()) parts.add("App:${pkg.substringAfterLast('.')}")
+            }
         }
 
-        // 20. Locale/region hint (zero GPS drain)
-        val region = Locale.getDefault().country
-        if (!region.isNullOrBlank()) parts.add("Reg:$region")
+        if (wantDl) {
+            runCatching {
+                val dl = ForgeDownloadStore.snapshot.value.items.filter { it.status == DownloadStatus.DOWNLOADING }
+                if (dl.isNotEmpty()) parts.add("DL:${dl.size}(${formatSpeed(dl.sumOf { it.speedBps })})")
+            }
+        }
 
-        return "[CTX: ${parts.joinToString(" | ")}]"
+        if (wantClip) {
+            runCatching {
+                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()
+                    ?.replace('\n', ' ')?.replace('\r', ' ')?.trim().orEmpty()
+                if (clip.isNotEmpty()) parts.add("Clip:'${clip.take(60)}'")
+            }
+        }
+
+        return "[${parts.joinToString("|")}]"
     }
 }

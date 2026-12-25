@@ -209,6 +209,26 @@ class ForgeOverlayService : Service() {
         }
     }
 
+    fun applySavedVoice() {
+        val t = tts ?: return
+        val prefs = getSharedPreferences("forge_overlay_prefs", Context.MODE_PRIVATE)
+        val savedName = prefs.getString("voice_name", "").orEmpty()
+        val rate = prefs.getFloat("voice_rate", 1.0f).coerceIn(0.6f, 2.0f)
+        val pitch = prefs.getFloat("voice_pitch", 1.0f).coerceIn(0.6f, 1.6f)
+        runCatching { t.setSpeechRate(rate) }
+        runCatching { t.setPitch(pitch) }
+        if (savedName.isNotBlank()) {
+            val match = runCatching { t.voices?.firstOrNull { it.name == savedName } }.getOrNull()
+            if (match != null) {
+                runCatching { t.voice = match }
+            } else {
+                runCatching { t.language = Locale.US }
+            }
+        } else {
+            runCatching { t.language = Locale.US }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -219,7 +239,7 @@ class ForgeOverlayService : Service() {
         tts = TextToSpeech(this) { status ->
             ttsReady = (status == TextToSpeech.SUCCESS)
             if (ttsReady) {
-                tts?.language = Locale.US
+                applySavedVoice()
             }
         }
     }
@@ -1337,7 +1357,7 @@ class ForgeOverlayService : Service() {
 
             // Zero-polling 20-signal ambient context line (~1-5 ms on demand) + memory recall
             val ctxLine = runCatching {
-                ForgeContextEye.buildCompactLine(this@ForgeOverlayService)
+                ForgeContextEye.buildCompactLine(this@ForgeOverlayService, userQuery = spoken)
             }.getOrDefault("")
             val recalled = runCatching { memoryVault.recallRelevant(spoken) }.getOrDefault(emptyList())
             val memPrefix = if (recalled.isNotEmpty()) {
