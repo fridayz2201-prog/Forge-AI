@@ -674,12 +674,24 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
 
-            // Recall top matching memories (~1-5 ms); auto-capture runs AFTER generation so TTFT stays instant
+            // Zero-polling 20-signal ambient context line (~1-5 ms on demand) + memory recall
+            val ctxLine = runCatching {
+                ForgeContextEye.buildCompactLine(
+                    getApplication<Application>(),
+                    loadedModelName = _uiState.value.dashboard.loadedModelName,
+                    contextSize = _uiState.value.settings.contextSize
+                )
+            }.getOrDefault("")
             val recalled = runCatching { memoryVault.recallRelevant(clean) }.getOrDefault(emptyList())
-            var nextPrompt = if (recalled.isNotEmpty()) {
-                "${ForgeMemoryVault.MEM_TAG_START} ${recalled.joinToString("; ")}${ForgeMemoryVault.MEM_TAG_END} $promptText"
+            val memPrefix = if (recalled.isNotEmpty()) {
+                "${ForgeMemoryVault.MEM_TAG_START} ${recalled.joinToString("; ")}${ForgeMemoryVault.MEM_TAG_END} "
             } else {
-                promptText
+                ""
+            }
+            var nextPrompt = if (ctxLine.isNotEmpty()) {
+                "$ctxLine $memPrefix$promptText"
+            } else {
+                "$memPrefix$promptText"
             }
 
             // Real Agent Loop (max 3 steps) with early-stop once a complete TOOL: line arrives.

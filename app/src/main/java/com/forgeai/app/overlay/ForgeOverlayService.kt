@@ -46,6 +46,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.forgeai.app.MainActivity
 import android.view.animation.DecelerateInterpolator
+import com.forgeai.app.core.ForgeContextEye
 import com.forgeai.app.core.ForgeMemoryVault
 import com.forgeai.app.core.ForgeNative
 import com.forgeai.app.core.TokenCallback
@@ -127,7 +128,7 @@ class ForgeOverlayService : Service() {
     private val thinkingDotsRunnable = object : Runnable {
         override fun run() {
             if (!thinkingDotsActive || handedOffToChat) return
-            thinkingDotCount = (thinkingDotCount % 8) + 1
+            thinkingDotCount = (thinkingDotCount + 1).coerceAtMost(600)
             val dots = (1..thinkingDotCount).joinToString(" ") { "." }
             hudStatusText?.text = ""
             hudBodyText?.setText(dots)
@@ -360,7 +361,7 @@ class ForgeOverlayService : Service() {
                         getSharedPreferences("forge_overlay_prefs", Context.MODE_PRIVATE)
                             .edit().putInt("bubble_y", params.y).apply()
                     } else {
-                        playBubbleBurstAndOpen(bubble)
+                        showHudAndGreet()
                     }
                     true
                 }
@@ -796,44 +797,9 @@ class ForgeOverlayService : Service() {
             orbCoreView = core
             hudOrbContainerView = orbContainer
 
-            // Emerge animation from the right-edge bubble position
-            val sw = resources.displayMetrics.widthPixels.toFloat()
-            val sh = resources.displayMetrics.heightPixels.toFloat()
-            val originX = sw - dp(12).toFloat()
-            val originY = anchorY.toFloat() + (currentBubbleSizePx() / 2).toFloat()
-
-            textStack.pivotX = sw * 0.5f
-            textStack.pivotY = dp(24).toFloat()
-            textStack.translationX = (originX - sw * 0.5f) * 0.65f
-            textStack.translationY = originY - safeTop.toFloat() - dp(24).toFloat()
-            textStack.scaleX = 0.25f
-            textStack.scaleY = 0.25f
-            textStack.alpha = 0f
-            textStack.animate()
-                .translationX(0f)
-                .translationY(0f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .alpha(1f)
-                .setDuration(340L)
-                .setInterpolator(OvershootInterpolator(1.05f))
-                .start()
-
-            orbContainer.translationX = (originX - sw * 0.5f) * 0.85f
-            orbContainer.translationY = (originY - (sh - dp(120).toFloat())) * 0.85f
-            orbContainer.scaleX = 0.2f
-            orbContainer.scaleY = 0.2f
-            orbContainer.alpha = 0f
-            orbContainer.animate()
-                .translationX(0f)
-                .translationY(0f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .alpha(1f)
-                .setDuration(360L)
-                .setStartDelay(30L)
-                .setInterpolator(OvershootInterpolator(1.1f))
-                .start()
+            // Animations removed: instant HUD appearance
+            textStack.alpha = 1f
+            orbContainer.alpha = 1f
         }
 
         updateHud("", "Yes sir?")
@@ -919,7 +885,7 @@ class ForgeOverlayService : Service() {
                 }
                 OrbState.ERROR -> {
                     glow.alpha = 0.45f
-                    glow.animate().alpha(0.75f).setDuration(360L).setInterpolator(DecelerateInterpolator()).start()
+                    glow.alpha = 0.75f
                 }
             }
         }
@@ -939,46 +905,9 @@ class ForgeOverlayService : Service() {
         if (isGenerating && ForgeNative.isLoaded) {
             ForgeNative.nativeStopGeneration()
         }
-        val textV = hudTextStack
-        val orbV = hudOrbContainerView
-        if (textV == null && orbV == null) {
-            isDismissingHud = false
-            removeHud()
-            showBubble()
-            return
-        }
-        val sw = resources.displayMetrics.widthPixels.toFloat()
-        val sh = resources.displayMetrics.heightPixels.toFloat()
-        val anchorY = if (lastBubbleY >= 0) lastBubbleY else dp(240)
-        val targetX = sw - dp(12).toFloat()
-        val targetY = anchorY.toFloat() + (currentBubbleSizePx() / 2).toFloat()
-
-        textV?.animate()
-            ?.translationX((targetX - sw * 0.5f) * 0.72f)
-            ?.translationY(targetY - baseHudTopMarginPx.toFloat() - dp(24).toFloat())
-            ?.scaleX(0.14f)
-            ?.scaleY(0.14f)
-            ?.alpha(0f)
-            ?.setDuration(240L)
-            ?.setInterpolator(AccelerateInterpolator(1.4f))
-            ?.start()
-
-        orbV?.animate()
-            ?.translationX((targetX - sw * 0.5f) * 0.9f)
-            ?.translationY((targetY - (sh - dp(120).toFloat())) * 0.9f)
-            ?.scaleX(0.14f)
-            ?.scaleY(0.14f)
-            ?.alpha(0f)
-            ?.setDuration(240L)
-            ?.setInterpolator(AccelerateInterpolator(1.4f))
-            ?.start()
-
-        mainHandler.postDelayed({
-            removeHud()
-            showBubble()
-            wobbleBubbleIn()
-            isDismissingHud = false
-        }, 250L)
+        removeHud()
+        showBubble()
+        isDismissingHud = false
     }
 
     private fun toggleHudKeyboard() {
@@ -1081,7 +1010,7 @@ class ForgeOverlayService : Service() {
                 // Gentle fade-in only when a new response starts (zero per-token animation cost)
                 if (wasEmpty && display.isNotEmpty() && animationsEnabled()) {
                     et.alpha = 0.72f
-                    et.animate().alpha(1f).setDuration(140L).setInterpolator(DecelerateInterpolator()).start()
+                    et.alpha = 1f
                 }
             }
 
@@ -1406,12 +1335,20 @@ class ForgeOverlayService : Service() {
                 return@launch
             }
 
-            // Recall relevant facts from the shared Markdown memory vault
+            // Zero-polling 20-signal ambient context line (~1-5 ms on demand) + memory recall
+            val ctxLine = runCatching {
+                ForgeContextEye.buildCompactLine(this@ForgeOverlayService)
+            }.getOrDefault("")
             val recalled = runCatching { memoryVault.recallRelevant(spoken) }.getOrDefault(emptyList())
-            val finalPrompt = if (recalled.isNotEmpty()) {
-                "${ForgeMemoryVault.MEM_TAG_START} ${recalled.joinToString("; ")}${ForgeMemoryVault.MEM_TAG_END} $promptForLlm"
+            val memPrefix = if (recalled.isNotEmpty()) {
+                "${ForgeMemoryVault.MEM_TAG_START} ${recalled.joinToString("; ")}${ForgeMemoryVault.MEM_TAG_END} "
             } else {
-                promptForLlm
+                ""
+            }
+            val finalPrompt = if (ctxLine.isNotEmpty()) {
+                "$ctxLine $memPrefix$promptForLlm"
+            } else {
+                "$memPrefix$promptForLlm"
             }
 
             val acc = StringBuilder(256)
