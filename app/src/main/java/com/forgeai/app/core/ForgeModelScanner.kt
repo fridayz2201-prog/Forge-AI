@@ -156,7 +156,7 @@ object ForgeModelScanner {
         val ext = name.substring(dot + 1).lowercase()
         val size = file.length()
 
-        val format: String? = when {
+        val format: String = when {
             ext == "gguf" && size >= 1_000_000L -> "GGUF"
             DIRECT_EXTENSIONS.containsKey(ext) && size >= 512_000L -> DIRECT_EXTENSIONS[ext]
             ext == "bin" && size >= 50_000_000L -> {

@@ -201,7 +201,7 @@ class ForgeOverlayService : Service() {
                     val savedStatus = hudStatusText?.text?.toString().orEmpty()
                     val savedBody = hudBodyText?.text?.toString().orEmpty()
                     removeHud()
-                    showHud()
+                    showHudAndGreet()
                     updateHud(savedStatus, savedBody)
                 }
             }
