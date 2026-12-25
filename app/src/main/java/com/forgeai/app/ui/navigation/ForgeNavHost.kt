@@ -263,7 +263,8 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
                             navController.navigate(ForgeRoute.ModelDetails.route)
                         },
                         onImportClick = { navController.navigate(ForgeRoute.ImportModel.route) },
-                        onDownloadClick = { navController.navigate(ForgeRoute.DownloadModel.route) }
+                        onDownloadClick = { navController.navigate(ForgeRoute.DownloadModel.route) },
+                        onImportFile = { file -> viewModel.importFromFile(file) }
                     )
                 }
                 composable(ForgeRoute.ImportModel.route) {
@@ -297,7 +298,8 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
                 }
                 composable(ForgeRoute.Features.route) {
                     FeaturesScreen(
-                        onNavigate = { route -> navController.navigate(route) }
+                        onNavigate = { route -> navController.navigate(route) },
+                        onUnloadAi = { viewModel.unloadModel() }
                     )
                 }
                 composable(ForgeRoute.TimeCalendar.route) {

@@ -4,14 +4,26 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.forgeai.app.core.ForgeModelScanner
 import com.forgeai.app.core.ForgeUiState
 import com.forgeai.app.core.ModelItem
+import com.forgeai.app.core.ScannedModel
 import com.forgeai.app.core.formatBytes
 import com.forgeai.app.ui.components.StatusBadge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
 fun ModelLibraryScreen(
@@ -19,8 +31,39 @@ fun ModelLibraryScreen(
     onFilterChange: (String?, String?, String?) -> Unit,
     onSelectModel: (ModelItem) -> Unit,
     onImportClick: () -> Unit,
-    onDownloadClick: () -> Unit
+    onDownloadClick: () -> Unit,
+    onImportFile: (File) -> Unit = {}
 ) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var showScanDialog by remember { mutableStateOf(false) }
+    var isScanning by remember { mutableStateOf(false) }
+    var scannedFolders by remember { mutableIntStateOf(0) }
+    var scannedCount by remember { mutableIntStateOf(0) }
+    var scannedModels by remember { mutableStateOf<List<ScannedModel>>(emptyList()) }
+    var importedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var hasAllFiles by remember { mutableStateOf(ForgeModelScanner.hasAllFilesAccess()) }
+
+    fun startScan() {
+        hasAllFiles = ForgeModelScanner.hasAllFilesAccess()
+        showScanDialog = true
+        isScanning = true
+        scannedFolders = 0
+        scannedCount = 0
+        scannedModels = emptyList()
+        scope.launch {
+            val found = withContext(Dispatchers.IO) {
+                ForgeModelScanner.scanDevice(ctx) { folders, count ->
+                    scannedFolders = folders
+                    scannedCount = count
+                }
+            }
+            scannedModels = found
+            isScanning = false
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Model Library", style = MaterialTheme.typography.headlineSmall)
 
@@ -47,10 +90,25 @@ fun ModelLibraryScreen(
             OutlinedButton(onClick = onDownloadClick, modifier = Modifier.weight(1f)) { Text("Download HTTPS") }
         }
 
+        FilledTonalButton(
+            onClick = { startScan() },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !state.isImporting
+        ) {
+            Icon(Icons.Filled.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Scan Device for AI Models")
+        }
+
+        if (state.isImporting && state.importStatusText.isNotEmpty()) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Text(state.importStatusText, style = MaterialTheme.typography.bodySmall)
+        }
+
         if (state.models.isEmpty()) {
             Spacer(Modifier.height(16.dp))
             Text(
-                "No models installed yet. Use Import Local (SAF) or Download HTTPS to add a 0.5B–3B GGUF model.",
+                "No models installed yet. Tap Scan Device to find local GGUF/AI models anywhere on your phone, or use Import Local / Download HTTPS.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -84,5 +142,138 @@ fun ModelLibraryScreen(
                 }
             }
         }
+    }
+
+    if (showScanDialog) {
+        val installedSignatures = remember(state.models) {
+            state.models.map { "${it.name.lowercase()}|${it.fileSizeBytes}" }.toSet()
+        }
+        val unimported = scannedModels.filter { item ->
+            val key = item.file.absolutePath
+            val sig = "${item.name.lowercase()}|${item.sizeBytes}"
+            key !in importedKeys && sig !in installedSignatures
+        }
+
+        AlertDialog(
+            onDismissRequest = { if (!isScanning) showScanDialog = false },
+            title = {
+                Text(if (isScanning) "Scanning Device..." else "Local AI Models Found (${scannedModels.size})")
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (!hasAllFiles) {
+                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    "Grant All Files Access so Forge can scan every folder on your phone and SD card.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                TextButton(
+                                    onClick = { ForgeModelScanner.openAllFilesAccessSettings(ctx) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Grant All Files Access")
+                                }
+                            }
+                        }
+                    }
+
+                    if (isScanning) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            "Scanned $scannedFolders folders • Found $scannedCount model(s)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (scannedModels.isEmpty()) {
+                        Text(
+                            "No local AI model files (.gguf, .safetensors, .onnx, .tflite, .pt, .pth, or large ggml .bin) were found in $scannedFolders scanned folders.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = 360.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(scannedModels, key = { it.file.absolutePath }) { item ->
+                                val key = item.file.absolutePath
+                                val sig = "${item.name.lowercase()}|${item.sizeBytes}"
+                                val alreadyInstalled = key in importedKeys || sig in installedSignatures
+                                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                item.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                "${item.format} • ${formatBytes(item.sizeBytes)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            Text(
+                                                item.displayFolder,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (alreadyInstalled) {
+                                            Icon(
+                                                Icons.Filled.CheckCircle,
+                                                contentDescription = "Installed",
+                                                tint = MaterialTheme.colorScheme.secondary,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        } else {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    importedKeys = importedKeys + key
+                                                    onImportFile(item.file)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                            ) {
+                                                Text("Import", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (!isScanning && unimported.size > 1) {
+                    TextButton(onClick = {
+                        val keys = unimported.map { it.file.absolutePath }.toSet()
+                        importedKeys = importedKeys + keys
+                        unimported.forEach { onImportFile(it.file) }
+                    }) {
+                        Text("Import All (${unimported.size})")
+                    }
+                } else if (!isScanning) {
+                    TextButton(onClick = { startScan() }) { Text("Rescan") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showScanDialog = false }) { Text("Close") }
+            }
+        )
     }
 }

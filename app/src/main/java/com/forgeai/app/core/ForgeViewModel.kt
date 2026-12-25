@@ -280,6 +280,34 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun importFromFile(file: File) {
+        if (!ForgeNative.isLoaded) {
+            setBanner("Native library unavailable. Build libforge_core.so first.", true)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isImporting = true, importStatusText = "Importing ${file.name}...") }
+            try {
+                if (!file.exists() || !file.canRead()) {
+                    throw IllegalStateException("Cannot read ${file.name}")
+                }
+                val raw = ForgeNative.nativeImportModel(file.absolutePath, file.name)
+                val obj = JSONObject(raw)
+                if (obj.optBoolean("ok")) {
+                    setBanner("Imported ${file.name} successfully.")
+                    refreshModelsSync()
+                    refreshDashboardSync()
+                } else {
+                    setBanner(obj.optString("error", "Import failed"), true)
+                }
+            } catch (e: Exception) {
+                setBanner("Import failed: ${e.message}", true)
+            } finally {
+                _uiState.update { it.copy(isImporting = false, importStatusText = "") }
+            }
+        }
+    }
+
     private fun queryDisplayName(uri: Uri): String? {
         val resolver = getApplication<Application>().contentResolver
         return resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->

@@ -49,6 +49,7 @@ import android.view.animation.DecelerateInterpolator
 import com.forgeai.app.core.ForgeMemoryVault
 import com.forgeai.app.core.ForgeNative
 import com.forgeai.app.core.TokenCallback
+import com.forgeai.app.music.ForgeMusicLibrary
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -95,6 +96,10 @@ class ForgeOverlayService : Service() {
                 ctx.startService(i)
             }
         }
+
+        @Volatile
+        var instance: ForgeOverlayService? = null
+            private set
 
         fun stop(ctx: Context) {
             ctx.stopService(Intent(ctx, ForgeOverlayService::class.java))
@@ -181,8 +186,31 @@ class ForgeOverlayService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun isDriverMode(): Boolean = ForgeMusicLibrary.loadDriverModePref(this)
+
+    private fun currentBubbleSizePx(): Int = if (isDriverMode()) dp(112) else dp(56)
+
+    fun refreshDriverModeScale() {
+        mainHandler.post {
+            when {
+                bubbleView != null -> {
+                    removeBubble()
+                    showBubble()
+                }
+                hudView != null -> {
+                    val savedStatus = hudStatusText?.text?.toString().orEmpty()
+                    val savedBody = hudBodyText?.text?.toString().orEmpty()
+                    removeHud()
+                    showHud()
+                    updateHud(savedStatus, savedBody)
+                }
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        instance = this
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         voiceEnabled = getSharedPreferences("forge_overlay_prefs", Context.MODE_PRIVATE)
             .getBoolean("voice_enabled", true)
@@ -277,7 +305,7 @@ class ForgeOverlayService : Service() {
         removeHud()
         if (bubbleView != null) return
 
-        val size = dp(56)
+        val size = currentBubbleSizePx()
         val bubble = View(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -393,7 +421,7 @@ class ForgeOverlayService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.END
             x = -(ringSize / 2)
-            y = anchorY - (ringSize / 2) + dp(28)
+            y = anchorY - (ringSize / 2) + (currentBubbleSizePx() / 2)
         }
         runCatching { windowManager.addView(ringView, params) }
         ValueAnimator.ofFloat(0f, 1f).apply {
@@ -550,8 +578,9 @@ class ForgeOverlayService : Service() {
             root.addView(textStack, textParams)
             hudTextStack = textStack
 
-            // Glowing white floating mic orb in lower-middle screen
-            val orbContainerSize = dp(128)
+            // Glowing white floating mic orb in lower-middle screen (2x bigger in Driver Mode)
+            val driverOn = isDriverMode()
+            val orbContainerSize = if (driverOn) dp(256) else dp(128)
             val orbContainer = FrameLayout(this).apply {
                 isClickable = true
             }
@@ -560,7 +589,7 @@ class ForgeOverlayService : Service() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     gradientType = GradientDrawable.RADIAL_GRADIENT
-                    gradientRadius = dp(64).toFloat()
+                    gradientRadius = (orbContainerSize / 2).toFloat()
                     colors = intArrayOf(
                         Color.parseColor("#B3FFFFFF"),
                         Color.parseColor("#44FFFFFF"),
@@ -573,7 +602,7 @@ class ForgeOverlayService : Service() {
                 orbContainerSize, orbContainerSize, Gravity.CENTER
             )
 
-            val coreSize = dp(58)
+            val coreSize = if (driverOn) dp(116) else dp(58)
             val core = View(this).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
@@ -636,12 +665,13 @@ class ForgeOverlayService : Service() {
                 }
             }
 
+            val orbBottomMargin = if (driverOn) dp(16) else dp(52)
             val orbParams = FrameLayout.LayoutParams(
                 orbContainerSize,
                 orbContainerSize,
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             ).apply {
-                bottomMargin = dp(52)
+                bottomMargin = orbBottomMargin
             }
             root.addView(orbContainer, orbParams)
 
@@ -665,8 +695,8 @@ class ForgeOverlayService : Service() {
                 kbSize,
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             ).apply {
-                leftMargin = dp(82)
-                bottomMargin = dp(52) + (orbContainerSize - kbSize) / 2
+                leftMargin = (coreSize / 2) + (kbSize / 2) + dp(20)
+                bottomMargin = orbBottomMargin + (orbContainerSize - kbSize) / 2
             }
             root.addView(kbBtn, kbParams)
             hudKeyboardBtn = kbBtn
@@ -770,7 +800,7 @@ class ForgeOverlayService : Service() {
             val sw = resources.displayMetrics.widthPixels.toFloat()
             val sh = resources.displayMetrics.heightPixels.toFloat()
             val originX = sw - dp(12).toFloat()
-            val originY = anchorY.toFloat() + dp(28).toFloat()
+            val originY = anchorY.toFloat() + (currentBubbleSizePx() / 2).toFloat()
 
             textStack.pivotX = sw * 0.5f
             textStack.pivotY = dp(24).toFloat()
@@ -921,7 +951,7 @@ class ForgeOverlayService : Service() {
         val sh = resources.displayMetrics.heightPixels.toFloat()
         val anchorY = if (lastBubbleY >= 0) lastBubbleY else dp(240)
         val targetX = sw - dp(12).toFloat()
-        val targetY = anchorY.toFloat() + dp(28).toFloat()
+        val targetY = anchorY.toFloat() + (currentBubbleSizePx() / 2).toFloat()
 
         textV?.animate()
             ?.translationX((targetX - sw * 0.5f) * 0.72f)
@@ -1460,6 +1490,7 @@ class ForgeOverlayService : Service() {
         removeBubble()
         tts?.stop()
         tts?.shutdown()
+        if (instance === this) instance = null
         serviceScope.cancel()
         super.onDestroy()
     }

@@ -85,6 +85,7 @@ class ForgeMusicService : Service() {
                 val i = Intent(appCtx, ForgeMusicService::class.java)
                 runCatching { appCtx.startService(i) }
             }
+            com.forgeai.app.overlay.ForgeOverlayService.instance?.refreshDriverModeScale()
         }
 
         fun setDriverTargetVolume(ctx: Context, pct: Int) {

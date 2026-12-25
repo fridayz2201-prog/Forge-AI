@@ -763,10 +763,15 @@ private fun FullPlayerOverlay(
     var showSpeedMenu by remember { mutableStateOf(false) }
     var dragPos by remember { mutableStateOf<Float?>(null) }
 
+    val driverMode = playback.driverModeEnabled
     var artwork by remember(track.id) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(track.id) {
-        artwork = withContext(Dispatchers.IO) {
-            ForgeMusicLibrary.loadTinyArtwork(ctx, track, 320)
+    LaunchedEffect(track.id, driverMode) {
+        if (driverMode) {
+            artwork = null
+        } else {
+            artwork = withContext(Dispatchers.IO) {
+                ForgeMusicLibrary.loadTinyArtwork(ctx, track, 320)
+            }
         }
     }
 
@@ -781,6 +786,241 @@ private fun FullPlayerOverlay(
 
     val dur = playback.durationMs.coerceAtLeast(1L)
     val sliderVal = dragPos ?: (playback.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+
+    if (driverMode && !showQueue && !showLyrics) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(Color(0xFF0E1B31), Color(0xFF070A10))))
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Compact top bar with huge touch targets
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = onClose,
+                    modifier = Modifier.size(72.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.White.copy(alpha = 0.10f)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.KeyboardArrowDown,
+                            contentDescription = "Collapse",
+                            modifier = Modifier.size(48.dp)
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        "DRIVER MODE",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.5.sp,
+                        color = Color(0xFF7CA7F8)
+                    )
+                    Text(
+                        "Vol lock ${playback.driverTargetVolumePct}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                    )
+                }
+                Surface(
+                    onClick = { showQueue = true; showLyrics = false },
+                    modifier = Modifier.size(72.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.White.copy(alpha = 0.10f)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.QueueMusic,
+                            contentDescription = "Queue",
+                            modifier = Modifier.size(42.dp)
+                        )
+                    }
+                }
+            }
+
+            // No album art — 2x bigger song title fills available space cleanly
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 6.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = track.title,
+                    fontSize = 44.sp,
+                    lineHeight = 48.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = track.artist,
+                    fontSize = 18.sp,
+                    color = Color.White.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                playback.errorMessage?.let { err ->
+                    Spacer(Modifier.height(2.dp))
+                    Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, maxLines = 1)
+                }
+            }
+
+            // Compact seek slider
+            Slider(
+                value = sliderVal,
+                onValueChange = { dragPos = it },
+                onValueChangeFinished = {
+                    val target = ((dragPos ?: 0f) * dur).toLong()
+                    ForgeMusicService.instance?.seekTo(target)
+                    dragPos = null
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(formatDuration((sliderVal * dur).toLong()), style = MaterialTheme.typography.labelMedium)
+                Text(formatDuration(dur), style = MaterialTheme.typography.labelMedium)
+            }
+
+            // 3x bigger compacted transport buttons: Prev | Next
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    onClick = { ForgeMusicService.instance?.previous() },
+                    modifier = Modifier.weight(1f).height(136.dp),
+                    shape = RoundedCornerShape(22.dp),
+                    color = Color(0xFF1E293B)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.SkipPrevious,
+                            contentDescription = "Previous",
+                            modifier = Modifier.size(76.dp),
+                            tint = Color.White
+                        )
+                    }
+                }
+                Surface(
+                    onClick = { ForgeMusicService.instance?.next() },
+                    modifier = Modifier.weight(1f).height(136.dp),
+                    shape = RoundedCornerShape(22.dp),
+                    color = Color(0xFF1E293B)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.SkipNext,
+                            contentDescription = "Next",
+                            modifier = Modifier.size(76.dp),
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
+
+            // Huge Play / Pause button
+            Surface(
+                onClick = { ForgeMusicService.instance?.togglePlayPause() },
+                modifier = Modifier.fillMaxWidth().height(152.dp),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.primary
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (playback.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(96.dp)
+                    )
+                }
+            }
+
+            // Compacted secondary big buttons: Like | Shuffle | Repeat | Save
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    onClick = onToggleLike,
+                    modifier = Modifier.weight(1f).height(84.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (isLiked) Color(0xFF3F162A) else Color(0xFF1A2233)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                            contentDescription = "Like",
+                            tint = if (isLiked) Color(0xFFEC4899) else Color.White,
+                            modifier = Modifier.size(42.dp)
+                        )
+                    }
+                }
+                Surface(
+                    onClick = { ForgeMusicService.instance?.toggleShuffle() },
+                    modifier = Modifier.weight(1f).height(84.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (playback.shuffle) Color(0xFF14352E) else Color(0xFF1A2233)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.Shuffle,
+                            contentDescription = "Shuffle",
+                            tint = if (playback.shuffle) MaterialTheme.colorScheme.secondary else Color.White,
+                            modifier = Modifier.size(42.dp)
+                        )
+                    }
+                }
+                Surface(
+                    onClick = { ForgeMusicService.instance?.cycleRepeatMode() },
+                    modifier = Modifier.weight(1f).height(84.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (playback.repeatMode != RepeatMode.OFF) Color(0xFF14352E) else Color(0xFF1A2233)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            if (playback.repeatMode == RepeatMode.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                            contentDescription = "Repeat",
+                            tint = if (playback.repeatMode != RepeatMode.OFF) MaterialTheme.colorScheme.secondary else Color.White,
+                            modifier = Modifier.size(42.dp)
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onAddToPlaylist,
+                    modifier = Modifier.weight(1f).height(84.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color(0xFF1A2233)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.PlaylistAdd,
+                            contentDescription = "Save",
+                            tint = Color.White,
+                            modifier = Modifier.size(42.dp)
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
 
     Column(
         modifier = Modifier
