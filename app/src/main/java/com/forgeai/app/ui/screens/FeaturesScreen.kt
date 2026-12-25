@@ -22,6 +22,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.forgeai.app.core.ForgeShizukuBridge
+import com.forgeai.app.core.ShizukuStatus
 import com.forgeai.app.download.DownloadStatus
 import com.forgeai.app.download.ForgeDownloadStore
 import com.forgeai.app.download.formatSpeed
@@ -55,6 +57,7 @@ fun FeaturesScreen(
 
     var driverOn by remember { mutableStateOf(ForgeMusicLibrary.loadDriverModePref(ctx)) }
     var driverVol by remember { mutableIntStateOf(ForgeMusicLibrary.loadDriverVolumePref(ctx)) }
+    var shizukuStatus by remember { mutableStateOf(ForgeShizukuBridge.getStatus(ctx)) }
 
     val dlActive = dlSnap.items.count { it.status == DownloadStatus.DOWNLOADING }
     val dlSpeed = dlSnap.items.filter { it.status == DownloadStatus.DOWNLOADING }.sumOf { it.speedBps }
@@ -157,6 +160,46 @@ fun FeaturesScreen(
                                     ForgeMusicLibrary.saveDriverVolumePref(ctx, driverVol)
                                 },
                                 valueRange = 5f..100f
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = Color(0xFF283142))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Shizuku Bridge", style = MaterialTheme.typography.titleSmall, color = softText)
+                            Text(
+                                when (shizukuStatus) {
+                                    ShizukuStatus.READY -> "Connected — full device settings unlocked"
+                                    ShizukuStatus.NEEDS_PERMISSION -> "Running — tap Allow to wire to FORGE"
+                                    ShizukuStatus.NOT_RUNNING -> "Installed — start Shizuku to unlock settings"
+                                    ShizukuStatus.NOT_INSTALLED -> "Not installed (optional for system toggles)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (shizukuStatus == ShizukuStatus.READY) Color(0xFF69C5A8) else mutedText
+                            )
+                        }
+                        TextButton(onClick = {
+                            val st = ForgeShizukuBridge.getStatus(ctx)
+                            shizukuStatus = st
+                            if (st == ShizukuStatus.NEEDS_PERMISSION) {
+                                ForgeShizukuBridge.requestPermission()
+                            } else if (st == ShizukuStatus.NOT_RUNNING) {
+                                ForgeShizukuBridge.openShizukuApp(ctx)
+                            }
+                        }) {
+                            Text(
+                                when (shizukuStatus) {
+                                    ShizukuStatus.READY -> "Refresh"
+                                    ShizukuStatus.NEEDS_PERMISSION -> "Allow"
+                                    ShizukuStatus.NOT_RUNNING -> "Open"
+                                    ShizukuStatus.NOT_INSTALLED -> "Check"
+                                }
                             )
                         }
                     }

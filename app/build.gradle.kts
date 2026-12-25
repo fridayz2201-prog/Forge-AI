@@ -13,8 +13,8 @@ android {
         applicationId = "com.forgeai.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 54
-        versionName = "0.22.1"
+        versionCode = 55
+        versionName = "0.23.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -99,4 +99,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // Auto-connecting Shizuku client API (zero background drain)
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 }

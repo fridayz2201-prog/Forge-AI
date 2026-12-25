@@ -14,6 +14,7 @@ import android.provider.CalendarContract
 import android.provider.Settings
 import android.view.KeyEvent
 import com.forgeai.app.download.ForgeAudioExtractor
+import com.forgeai.app.core.ForgeShizukuBridge
 import com.forgeai.app.files.ForgeFileOps
 import com.forgeai.app.download.ForgeDownloadService
 import com.forgeai.app.download.ForgeDownloadStore
@@ -169,6 +170,41 @@ object ForgeCommandRouter {
         if (lower in listOf("driver mode off", "turn off driver mode", "disable driver mode")) {
             ForgeMusicService.setDriverMode(ctx, false)
             return CommandResult.Handled("Driver Mode OFF.")
+        }
+
+        // ---- Fast-lane Device Settings via Native APIs / Shizuku (zero AI wait) ----
+        val settingMap = mapOf(
+            "shizuku status" to "status",
+            "connect shizuku" to "connect",
+            "grant shizuku" to "connect",
+            "wifi on" to "wifi_on", "turn on wifi" to "wifi_on", "enable wifi" to "wifi_on",
+            "wifi off" to "wifi_off", "turn off wifi" to "wifi_off", "disable wifi" to "wifi_off",
+            "mobile data on" to "data_on", "data on" to "data_on", "turn on data" to "data_on", "turn on mobile data" to "data_on",
+            "mobile data off" to "data_off", "data off" to "data_off", "turn off data" to "data_off", "turn off mobile data" to "data_off",
+            "bluetooth on" to "bt_on", "bt on" to "bt_on", "turn on bluetooth" to "bt_on",
+            "bluetooth off" to "bt_off", "bt off" to "bt_off", "turn off bluetooth" to "bt_off",
+            "airplane mode on" to "airplane_on", "flight mode on" to "airplane_on", "turn on airplane mode" to "airplane_on",
+            "airplane mode off" to "airplane_off", "flight mode off" to "airplane_off", "turn off airplane mode" to "airplane_off",
+            "gps on" to "gps_on", "location on" to "gps_on", "turn on gps" to "gps_on", "turn on location" to "gps_on",
+            "gps off" to "gps_off", "location off" to "gps_off", "turn off gps" to "gps_off", "turn off location" to "gps_off",
+            "battery saver on" to "battery_saver_on", "power saver on" to "battery_saver_on", "turn on battery saver" to "battery_saver_on",
+            "battery saver off" to "battery_saver_off", "power saver off" to "battery_saver_off", "turn off battery saver" to "battery_saver_off",
+            "auto sync on" to "sync_on", "sync on" to "sync_on",
+            "auto sync off" to "sync_off", "sync off" to "sync_off",
+            "dark mode on" to "dark_on", "dark mode off" to "dark_off",
+            "nfc on" to "nfc_on", "nfc off" to "nfc_off",
+            "dnd on" to "dnd_on", "do not disturb on" to "dnd_on",
+            "dnd off" to "dnd_off", "do not disturb off" to "dnd_off",
+            "auto rotate on" to "autorotate_on", "auto rotate off" to "autorotate_off"
+        )
+        settingMap[lower]?.let { act ->
+            return CommandResult.Handled(ForgeShizukuBridge.executeSetting(ctx, act))
+        }
+        Regex("""^(?:refresh rate\s+)?(60|90|120)\s*hz$""", RegexOption.IGNORE_CASE).find(lower)?.let { m ->
+            return CommandResult.Handled(ForgeShizukuBridge.executeSetting(ctx, "refresh_rate", m.groupValues[1]))
+        }
+        Regex("""^(?:set\s+)?brightness\s+(?:to\s+)?(\d{1,3})%?$""", RegexOption.IGNORE_CASE).find(lower)?.let { m ->
+            return CommandResult.Handled(ForgeShizukuBridge.executeSetting(ctx, "brightness", m.groupValues[1]))
         }
         if (lower in listOf("pause", "pause music", "stop music")) {
             val music = ForgeMusicService.instance

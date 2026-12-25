@@ -11,6 +11,7 @@ import android.provider.AlarmClock
 import android.provider.Browser
 import android.view.KeyEvent
 import com.forgeai.app.core.ForgeMemoryVault
+import com.forgeai.app.core.ForgeShizukuBridge
 import com.forgeai.app.download.ForgeAudioExtractor
 import com.forgeai.app.files.ForgeFileOps
 import com.forgeai.app.download.ForgeDownloadService
@@ -70,6 +71,7 @@ object ForgeAgent {
         "- read_screen {}\n" +
         "- point_at {\"label\":\"button\"}\n" +
         "- tap_button {\"label\":\"button\"}\n" +
+        "- device_setting {\"action\":\"wifi_on|wifi_off|data_on|data_off|bt_on|bt_off|airplane_on|airplane_off|gps_on|gps_off|battery_saver_on|battery_saver_off|sync_on|sync_off|dark_on|dark_off|nfc_on|nfc_off|dnd_on|dnd_off|autorotate_on|autorotate_off|refresh_rate|brightness|volume\",\"value\":\"\"}\n" +
         "- download_file {\"url\":\"https://...\",\"as_audio\":true|false}\n" +
         "- download_ctrl {\"action\":\"pause|resume|status\"}\n" +
         "- file_op {\"op\":\"search|starts|ends|largest|largest_dirs|empty_dirs|dupes|old|size|list|info|open|select|move|copy|rename|mkdir|zip|unzip|delete\",\"q\":\"...\",\"to\":\"...\"}"
@@ -116,7 +118,11 @@ object ForgeAgent {
         "tap_button",
         "download_file",
         "download_ctrl",
-        "file_op"
+        "file_op",
+        "device_setting",
+        "search_file",
+        "find_file",
+        "find_folder"
     )
 
     /**
@@ -191,6 +197,12 @@ object ForgeAgent {
                 "download_file" -> execDownloadFile(ctx, call.args.optString("url", ""), call.args.optBoolean("as_audio", false))
                 "download_ctrl" -> execDownloadCtrl(ctx, call.args.optString("action", "status"))
                 "file_op" -> execFileOp(ctx, call.args)
+                "device_setting" -> AgentExecResult(true, ForgeShizukuBridge.executeSetting(ctx, call.args.optString("action", "status"), call.args.optString("value", "")), "device_setting")
+                "search_file", "find_file", "find_folder" -> {
+                    val q = call.args.optString("q", call.args.optString("query", call.args.optString("name", "")))
+                    val op = if (q.trim().startsWith(".")) "starts" else "search"
+                    AgentExecResult(true, ForgeFileOps.executeOp(ctx, op, q, ""), call.name)
+                }
                 else -> AgentExecResult(false, "Unknown tool: ${call.name}", call.name)
             }
         } catch (t: Throwable) {
