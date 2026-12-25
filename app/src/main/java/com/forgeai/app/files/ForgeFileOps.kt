@@ -187,14 +187,9 @@ object ForgeFileOps {
         }
         pendingDeleteFiles = zeros
         selectedFiles = zeros
-        val preview = zeros.take(10).joinToString("
-") { "• ${relPath(it)}" }
-        val extra = if (zeros.size > 10) "
-...and ${zeros.size - 10} more." else ""
-        return "Found ${zeros.size} folder(s) with 0 byte weight:
-$preview$extra
-
-Reply 'confirm delete' to remove them or 'cancel delete' to keep them."
+        val preview = zeros.take(10).joinToString("\n") { "• ${relPath(it)}" }
+        val extra = if (zeros.size > 10) "\n...and ${zeros.size - 10} more." else ""
+        return "Found ${zeros.size} folder(s) with 0 byte weight:\n$preview$extra\n\nReply 'confirm delete' to remove them or 'cancel delete' to keep them."
     }
 
     // ---- 7. Duplicate files (size + partial SHA-256) ----
