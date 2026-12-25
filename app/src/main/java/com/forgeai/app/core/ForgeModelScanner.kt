@@ -149,20 +149,35 @@ object ForgeModelScanner {
         )
     }
 
+    private fun hasGgufMagic(file: File): Boolean {
+        return runCatching {
+            file.inputStream().use { input ->
+                val header = ByteArray(4)
+                val read = input.read(header)
+                read == 4 &&
+                    header[0] == 'G'.code.toByte() &&
+                    header[1] == 'G'.code.toByte() &&
+                    header[2] == 'U'.code.toByte() &&
+                    header[3] == 'F'.code.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
     private fun classifyModelFile(file: File, roots: List<File>): ScannedModel? {
         val name = file.name
         val dot = name.lastIndexOf('.')
-        if (dot <= 0 || dot >= name.length - 1) return null
-        val ext = name.substring(dot + 1).lowercase()
+        val ext = if (dot > 0 && dot < name.length - 1) name.substring(dot + 1).lowercase() else ""
         val size = file.length()
+        if (size <= 0L) return null
 
         val format: String = when {
-            ext == "gguf" && size >= 1_000_000L -> "GGUF"
+            ext == "gguf" -> "GGUF"
             DIRECT_EXTENSIONS.containsKey(ext) && size >= 512_000L -> DIRECT_EXTENSIONS[ext]
             ext == "bin" && size >= 50_000_000L -> {
                 val lower = name.lowercase()
                 if (BIN_KEYWORDS.any { lower.contains(it) }) "GGML/BIN" else null
             }
+            size >= 50_000_000L && hasGgufMagic(file) -> "GGUF"
             else -> null
         } ?: return null
 

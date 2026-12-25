@@ -345,8 +345,15 @@ object ForgeCommandRouter {
         if (lower in listOf("find largest folders", "largest folders", "biggest folders", "heavy folders")) {
             return CommandResult.Handled(ForgeFileOps.findLargestFolders())
         }
-        if (lower in listOf("find empty folders", "empty folders")) {
+        if (lower in listOf("find empty folders", "empty folders", "find 0 byte folders", "find zero byte folders")) {
             return CommandResult.Handled(ForgeFileOps.findEmptyFolders())
+        }
+        val deleteZeroFolderRe = Regex(
+            """^(?:delete|remove|clean|clear)\s+(?:all\s+|every\s+)?(?:folders?|dirs?|directories?)\s+(?:that\s+)?(?:has|have|with|of)?\s*(?:0|zero)\s*[- ]?bytes?(?:\s+weight)?$|^delete\s+(?:0|zero)\s*[- ]?bytes?\s+folders?$|^delete\s+(?:all\s+)?empty\s+folders?$|^remove\s+(?:all\s+)?empty\s+folders?$""",
+            RegexOption.IGNORE_CASE
+        )
+        if (deleteZeroFolderRe.matches(lower.trim())) {
+            return CommandResult.Handled(ForgeFileOps.stageDeleteZeroByteFolders())
         }
         if (lower in listOf("find duplicate files", "find duplicates", "duplicate files")) {
             return CommandResult.Handled(ForgeFileOps.findDuplicateFiles())
@@ -355,13 +362,13 @@ object ForgeCommandRouter {
             val days = m.groupValues[1].toIntOrNull() ?: 30
             return CommandResult.Handled(ForgeFileOps.findOldFiles(days))
         }
-        Regex("""(?i)(?:search|find)\s+(?:every\s+)?files?\s+(?:that\s+)?starts?\s+with\s+(.+)$""").find(text)?.let { m ->
+        Regex("""(?i)(?:search|find)\s+(?:me\s+)?(?:every\s+|any\s+)?(?:files?|folders?|dirs?|directories?)\s+(?:that\s+)?starts?\s+with\s+(.+)$""").find(text)?.let { m ->
             return CommandResult.Handled(ForgeFileOps.searchStartsWith(m.groupValues[1].trim().trimEnd('.')))
         }
-        Regex("""(?i)(?:search|find)\s+(?:every\s+)?files?\s+(?:that\s+)?ends?\s+with\s+(.+)$""").find(text)?.let { m ->
+        Regex("""(?i)(?:search|find)\s+(?:me\s+)?(?:every\s+|any\s+)?(?:files?|folders?|dirs?|directories?)\s+(?:that\s+)?ends?\s+with\s+(.+)$""").find(text)?.let { m ->
             return CommandResult.Handled(ForgeFileOps.searchEndsWith(m.groupValues[1].trim().trimEnd('.')))
         }
-        Regex("""(?i)(?:search|find)\s+files?\s+(.+)$""").find(text)?.let { m ->
+        Regex("""(?i)(?:search|find)\s+(?:me\s+)?(?:files?|folders?|dirs?|directories?)\s+(.+)$""").find(text)?.let { m ->
             return CommandResult.Handled(ForgeFileOps.searchContains(m.groupValues[1].trim()))
         }
         Regex("""(?i)^folder\s+size\s+(?:of\s+)?(.+)$""").find(text)?.let { m ->

@@ -154,6 +154,49 @@ object ForgeFileOps {
         return formatFileList("Found ${empties.size} empty folder(s) (auto-selected):", empties)
     }
 
+    private fun folderTotalBytes(dir: File): Long {
+        var total = 0L
+        val stack = java.util.ArrayDeque<File>()
+        stack.add(dir)
+        while (stack.isNotEmpty()) {
+            val cur = stack.removeFirst()
+            val children = runCatching { cur.listFiles() }.getOrNull() ?: continue
+            for (c in children) {
+                if (c.isFile) {
+                    total += c.length()
+                    if (total > 0L) return total
+                } else if (c.isDirectory) {
+                    stack.addLast(c)
+                }
+            }
+        }
+        return total
+    }
+
+    fun stageDeleteZeroByteFolders(limit: Int = 50): String {
+        val zeros = walkFiles(includeDirs = true) { f ->
+            f.isDirectory &&
+                !f.absolutePath.contains("/Android/data") &&
+                !f.absolutePath.contains("/Android/obb") &&
+                folderTotalBytes(f) == 0L
+        }.sortedByDescending { it.absolutePath.length }
+            .take(limit)
+
+        if (zeros.isEmpty()) {
+            return "No 0-byte / empty folders found.${permissionHint()}"
+        }
+        pendingDeleteFiles = zeros
+        selectedFiles = zeros
+        val preview = zeros.take(10).joinToString("
+") { "• ${relPath(it)}" }
+        val extra = if (zeros.size > 10) "
+...and ${zeros.size - 10} more." else ""
+        return "Found ${zeros.size} folder(s) with 0 byte weight:
+$preview$extra
+
+Reply 'confirm delete' to remove them or 'cancel delete' to keep them."
+    }
+
     // ---- 7. Duplicate files (size + partial SHA-256) ----
     fun findDuplicateFiles(limit: Int = 10): String {
         val bySize = walkFiles(includeDirs = false) { it.isFile && it.length() >= 1024L }

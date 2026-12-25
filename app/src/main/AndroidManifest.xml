@@ -4,6 +4,7 @@
     <!-- Minimal permissions: INTERNET is only for user-initiated HTTPS model downloads.
          Overlay + audio + foreground service power the optional Floating HUD assistant. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

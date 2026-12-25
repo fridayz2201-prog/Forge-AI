@@ -298,8 +298,7 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
                 }
                 composable(ForgeRoute.Features.route) {
                     FeaturesScreen(
-                        onNavigate = { route -> navController.navigate(route) },
-                        onUnloadAi = { viewModel.unloadModel() }
+                        onNavigate = { route -> navController.navigate(route) }
                     )
                 }
                 composable(ForgeRoute.TimeCalendar.route) {

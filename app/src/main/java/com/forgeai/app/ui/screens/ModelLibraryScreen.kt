@@ -45,9 +45,7 @@ fun ModelLibraryScreen(
     var importedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var hasAllFiles by remember { mutableStateOf(ForgeModelScanner.hasAllFilesAccess()) }
 
-    fun startScan() {
-        hasAllFiles = ForgeModelScanner.hasAllFilesAccess()
-        showScanDialog = true
+    fun runScanNow() {
         isScanning = true
         scannedFolders = 0
         scannedCount = 0
@@ -61,6 +59,19 @@ fun ModelLibraryScreen(
             }
             scannedModels = found
             isScanning = false
+        }
+    }
+
+    fun startScan() {
+        hasAllFiles = ForgeModelScanner.hasAllFilesAccess()
+        showScanDialog = true
+        if (hasAllFiles) {
+            runScanNow()
+        } else {
+            isScanning = false
+            scannedFolders = 0
+            scannedCount = 0
+            scannedModels = emptyList()
         }
     }
 
@@ -191,6 +202,12 @@ fun ModelLibraryScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    } else if (!hasAllFiles && scannedFolders == 0) {
+                        Text(
+                            "Android hides .gguf and other AI model files until All Files Access is turned on. Tap Grant All Files Access above, turn it ON, come back, and tap Rescan.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     } else if (scannedModels.isEmpty()) {
                         Text(
                             "No local AI model files (.gguf, .safetensors, .onnx, .tflite, .pt, .pth, or large ggml .bin) were found in $scannedFolders scanned folders.",
@@ -268,7 +285,10 @@ fun ModelLibraryScreen(
                         Text("Import All (${unimported.size})")
                     }
                 } else if (!isScanning) {
-                    TextButton(onClick = { startScan() }) { Text("Rescan") }
+                    TextButton(onClick = {
+                        hasAllFiles = ForgeModelScanner.hasAllFilesAccess()
+                        runScanNow()
+                    }) { Text("Rescan") }
                 }
             },
             dismissButton = {
