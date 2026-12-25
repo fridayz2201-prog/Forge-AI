@@ -68,6 +68,26 @@ class ForgeOverlayService : Service() {
         const val ACTION_START_BUBBLE = "com.forgeai.app.overlay.START_BUBBLE"
         const val ACTION_WAKE_HUD = "com.forgeai.app.overlay.WAKE_HUD"
         const val ACTION_STOP = "com.forgeai.app.overlay.STOP"
+        const val DEFAULT_HUD_VOICE = "Ide-ide-x-ide-network"
+        val ALLOWED_HUD_VOICES = listOf(
+            "Ja-jp-x-htm-network",
+            "En-us-x-tpx-network",
+            "En-us-x-iom-local",
+            "En-gb-x-gbb-lokal",
+            "Ide-ide-x-ide-network"
+        )
+
+        fun resolveTtsVoice(tts: TextToSpeech, label: String): android.speech.tts.Voice? {
+            val voices = runCatching { tts.voices }.getOrNull() ?: return null
+            val target = label.trim().lowercase(Locale.US)
+            val altLocal = target.replace("lokal", "local")
+            val altId = target.replace("ide-ide-x-ide", "id-id-x-ide")
+            return voices.firstOrNull { it.name.lowercase(Locale.US) == target }
+                ?: voices.firstOrNull { it.name.lowercase(Locale.US) == altLocal }
+                ?: voices.firstOrNull { it.name.lowercase(Locale.US) == altId }
+                ?: voices.firstOrNull { it.name.lowercase(Locale.US).startsWith(altId.substringBefore("-network")) }
+                ?: if (target.startsWith("ide-ide")) voices.firstOrNull { it.locale.language == "id" } else null
+        }
 
         private const val CHANNEL_ID = "forge_hud_channel"
         private const val NOTIF_ID = 7320
@@ -212,18 +232,21 @@ class ForgeOverlayService : Service() {
     fun applySavedVoice() {
         val t = tts ?: return
         val prefs = getSharedPreferences("forge_overlay_prefs", Context.MODE_PRIVATE)
-        val savedName = prefs.getString("voice_name", "").orEmpty()
+        val rawSaved = prefs.getString("voice_name", DEFAULT_HUD_VOICE).orEmpty()
+        val selected = if (ALLOWED_HUD_VOICES.any { it.equals(rawSaved, ignoreCase = true) }) rawSaved else DEFAULT_HUD_VOICE
         val rate = prefs.getFloat("voice_rate", 1.0f).coerceIn(0.6f, 2.0f)
         val pitch = prefs.getFloat("voice_pitch", 1.0f).coerceIn(0.6f, 1.6f)
         runCatching { t.setSpeechRate(rate) }
         runCatching { t.setPitch(pitch) }
-        if (savedName.isNotBlank()) {
-            val match = runCatching { t.voices?.firstOrNull { it.name == savedName } }.getOrNull()
-            if (match != null) {
-                runCatching { t.voice = match }
-            } else {
-                runCatching { t.language = Locale.US }
-            }
+        val match = resolveTtsVoice(t, selected)
+        if (match != null) {
+            runCatching { t.voice = match }
+        } else if (selected.lowercase(Locale.US).startsWith("ide-ide")) {
+            runCatching { t.language = Locale("id", "ID") }
+        } else if (selected.lowercase(Locale.US).startsWith("ja-jp")) {
+            runCatching { t.language = Locale.JAPAN }
+        } else if (selected.lowercase(Locale.US).startsWith("en-gb")) {
+            runCatching { t.language = Locale.UK }
         } else {
             runCatching { t.language = Locale.US }
         }

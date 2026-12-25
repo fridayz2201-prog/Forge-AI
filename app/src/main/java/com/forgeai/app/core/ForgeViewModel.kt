@@ -490,7 +490,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                     ChatMessage(
                         id = o.optString("id"),
                         role = o.optString("role"),
-                        content = ForgeMemoryVault.stripInjectedTag(o.optString("content")),
+                        content = ForgeContextEye.stripCtxTag(ForgeMemoryVault.stripInjectedTag(o.optString("content"))),
                         tokensGenerated = if (o.isNull("tokens_generated")) null else o.optInt("tokens_generated"),
                         durationMs = if (o.isNull("duration_ms")) null else o.optLong("duration_ms")
                     )
@@ -698,7 +698,8 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
             // Real Agent Loop (max 3 steps) with early-stop once a complete TOOL: line arrives.
             // Saves 2-5s per tool call on Snapdragon 732G and guarantees zero runaway loops.
             val allowAgentTools = ForgeAgent.mightNeedTool(clean)
-            val maxSteps = if (allowAgentTools) ForgeAgent.MAX_STEPS else 1
+            val maxSteps = if (allowAgentTools) ForgeAgent.MAX_STEPS else 2
+            var retriedNoTool = false
             for (step in 1..maxSteps) {
                 val streamSb = StringBuilder(512)
                 var lastUiPushMs = 0L
@@ -742,6 +743,11 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                 val toolCall = if (allowAgentTools) ForgeAgent.parseToolCall(fullOut) else null
 
                 if (toolCall == null) {
+                    if (!allowAgentTools && !retriedNoTool && fullOut.startsWith("TOOL:", ignoreCase = true)) {
+                        retriedNoTool = true
+                        nextPrompt = "Answer this question directly in plain text. Do NOT output TOOL: or JSON. Question: $clean"
+                        continue
+                    }
                     if (!obj.optBoolean("ok") && !earlyStoppedForTool) {
                         setBanner(obj.optString("error", "Generation failed"), true)
                     }

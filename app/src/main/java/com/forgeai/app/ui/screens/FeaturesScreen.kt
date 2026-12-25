@@ -67,26 +67,22 @@ fun FeaturesScreen(
     var shizukuStatus by remember { mutableStateOf(ForgeShizukuBridge.getStatus(ctx)) }
     val overlayPrefs = remember { ctx.getSharedPreferences("forge_overlay_prefs", Context.MODE_PRIVATE) }
     var showVoiceDialog by remember { mutableStateOf(false) }
-    var savedVoiceName by remember { mutableStateOf(overlayPrefs.getString("voice_name", "").orEmpty()) }
+    val allowedVoices = ForgeOverlayService.ALLOWED_HUD_VOICES
+    var savedVoiceName by remember {
+        val raw = overlayPrefs.getString("voice_name", ForgeOverlayService.DEFAULT_HUD_VOICE).orEmpty()
+        mutableStateOf(
+            if (allowedVoices.any { it.equals(raw, ignoreCase = true) }) raw
+            else ForgeOverlayService.DEFAULT_HUD_VOICE
+        )
+    }
     var voiceRate by remember { mutableFloatStateOf(overlayPrefs.getFloat("voice_rate", 1.0f)) }
     var voicePitch by remember { mutableFloatStateOf(overlayPrefs.getFloat("voice_pitch", 1.0f)) }
-    var availableVoices by remember { mutableStateOf<List<String>>(emptyList()) }
     var previewTts by remember { mutableStateOf<TextToSpeech?>(null) }
 
     DisposableEffect(showVoiceDialog) {
         if (showVoiceDialog) {
             var localTts: TextToSpeech? = null
-            localTts = TextToSpeech(ctx) { st ->
-                if (st == TextToSpeech.SUCCESS) {
-                    val list = runCatching {
-                        localTts?.voices
-                            ?.sortedBy { it.name }
-                            ?.map { it.name }
-                            .orEmpty()
-                    }.getOrDefault(emptyList())
-                    availableVoices = list
-                }
-            }
+            localTts = TextToSpeech(ctx) { }
             previewTts = localTts
         }
         onDispose {
@@ -257,8 +253,7 @@ fun FeaturesScreen(
                             Column {
                                 Text("HUD Voice", style = MaterialTheme.typography.titleSmall, color = softText)
                                 Text(
-                                    if (savedVoiceName.isBlank()) "System default • ${String.format(Locale.US, "%.1fx", voiceRate)}"
-                                    else "${savedVoiceName.take(26)} • ${String.format(Locale.US, "%.1fx", voiceRate)}",
+                                    "${savedVoiceName} • ${String.format(Locale.US, "%.1fx", voiceRate)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = mutedText,
                                     maxLines = 1,
@@ -354,31 +349,9 @@ fun FeaturesScreen(
                         },
                         valueRange = 0.7f..1.4f
                     )
-                    Text(
-                        "Tip: Install Sherpa-ONNX TTS Engine with Kokoro-82M or Piper to get studio-grade offline voices right in this list.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    LazyColumn(
-                        modifier = Modifier.heightIn(max = 220.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        item {
-                            TextButton(
-                                onClick = {
-                                    savedVoiceName = ""
-                                    overlayPrefs.edit().remove("voice_name").apply()
-                                    ForgeOverlayService.instance?.applySavedVoice()
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    if (savedVoiceName.isBlank()) "✓ System Default" else "System Default",
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                        items(availableVoices) { vName ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        allowedVoices.forEach { vName ->
+                            val isSelected = savedVoiceName.equals(vName, ignoreCase = true)
                             TextButton(
                                 onClick = {
                                     savedVoiceName = vName
@@ -386,16 +359,16 @@ fun FeaturesScreen(
                                     ForgeOverlayService.instance?.applySavedVoice()
                                     val t = previewTts
                                     if (t != null) {
-                                        val match = runCatching { t.voices?.firstOrNull { it.name == vName } }.getOrNull()
+                                        val match = ForgeOverlayService.resolveTtsVoice(t, vName)
                                         if (match != null) runCatching { t.voice = match }
                                         runCatching { t.setSpeechRate(voiceRate); t.setPitch(voicePitch) }
-                                        runCatching { t.speak("Yes sir, ready.", TextToSpeech.QUEUE_FLUSH, null, "preview") }
+                                        runCatching { t.speak("Ready.", TextToSpeech.QUEUE_FLUSH, null, "preview") }
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    if (savedVoiceName == vName) "✓ $vName" else vName,
+                                    if (isSelected) "✓ $vName" else vName,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.fillMaxWidth()

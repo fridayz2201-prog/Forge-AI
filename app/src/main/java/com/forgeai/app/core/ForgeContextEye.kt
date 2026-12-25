@@ -38,6 +38,12 @@ import java.util.TimeZone
  */
 object ForgeContextEye {
 
+    private val CTX_PREFIX_RE = Regex("""^\[[^\]]{6,160}\]\s*""")
+
+    fun stripCtxTag(text: String): String {
+        return CTX_PREFIX_RE.replaceFirst(text, "")
+    }
+
     fun buildCompactLine(
         ctx: Context,
         userQuery: String = "",

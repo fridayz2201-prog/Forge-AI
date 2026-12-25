@@ -54,7 +54,7 @@ object ForgeAgent {
      */
     const val AGENT_TOOL_PROMPT =
         "You are FORGE, a helpful offline Android assistant.\n" +
-        "For recipes, questions, stories, writing, or chat: answer normally. NEVER call a tool.\n" +
+        "For recipes, how-to guides, questions, stories, writing, or chat: answer directly in plain text. NEVER output TOOL:.\n" +
         "ONLY when the user explicitly asks to control the phone, reply with one line:\n" +
         "TOOL: <name> <json>\n" +
         "Tools:\n" +
