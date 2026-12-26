@@ -1275,7 +1275,16 @@ class ForgeOverlayService : Service() {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                val activeVoice = getSharedPreferences("forge_overlay_prefs", Context.MODE_PRIVATE)
+                    .getString("voice_name", DEFAULT_HUD_VOICE).orEmpty().lowercase(Locale.US)
+                val sttTag = when {
+                    activeVoice.startsWith("ide-ide") -> "id-ID"
+                    activeVoice.startsWith("ja-jp") -> "ja-JP"
+                    activeVoice.startsWith("en-gb") -> "en-GB"
+                    activeVoice.startsWith("en-us") -> "en-US"
+                    else -> Locale.getDefault().toLanguageTag()
+                }
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, sttTag)
                 if (continuous) {
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)

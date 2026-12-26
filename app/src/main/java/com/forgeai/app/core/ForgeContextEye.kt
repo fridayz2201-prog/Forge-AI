@@ -68,21 +68,30 @@ object ForgeContextEye {
 
         // Only run heavier lookups when the query actually cares about them
         val wantSchedule = q.contains("alarm") || q.contains("event") || q.contains("calendar") ||
-            q.contains("schedule") || q.contains("meeting") || q.contains("remind") || q.contains("tomorrow")
+            q.contains("schedule") || q.contains("meeting") || q.contains("remind") || q.contains("tomorrow") ||
+            q.contains("jadwal") || q.contains("acara") || q.contains("kalender") || q.contains("rapat") || q.contains("besok")
         val wantPower = q.contains("bat") || q.contains("charg") || q.contains("power") ||
-            q.contains("hot") || q.contains("temp") || q.contains("drain") || q.contains("percent") || q.contains("dnd")
+            q.contains("hot") || q.contains("temp") || q.contains("drain") || q.contains("percent") || q.contains("dnd") ||
+            q.contains("baterai") || q.contains("cas") || q.contains("daya") || q.contains("panas") || q.contains("suhu") || q.contains("boros")
         val wantPerf = q.contains("ram") || q.contains("mem") || q.contains("slow") ||
-            q.contains("lag") || q.contains("speed") || q.contains("model") || q.contains("ctx")
+            q.contains("lag") || q.contains("speed") || q.contains("model") || q.contains("ctx") ||
+            q.contains("memori") || q.contains("lambat") || q.contains("lemot") || q.contains("kecepatan")
         val wantDisk = q.contains("disk") || q.contains("storage") || q.contains("space") ||
-            q.contains("full") || q.contains("gb") || q.contains("size") || q.contains("file")
+            q.contains("full") || q.contains("gb") || q.contains("size") || q.contains("file") ||
+            q.contains("penyimpanan") || q.contains("ruang") || q.contains("penuh") || q.contains("ukuran") || q.contains("berkas")
         val wantNet = q.contains("wifi") || q.contains("wi-fi") || q.contains("net") ||
-            q.contains("data") || q.contains("online") || q.contains("offline") || q.contains("signal")
+            q.contains("data") || q.contains("online") || q.contains("offline") || q.contains("signal") ||
+            q.contains("sinyal") || q.contains("jaringan")
         val wantAudio = q.contains("music") || q.contains("song") || q.contains("vol") ||
-            q.contains("sound") || q.contains("audio") || q.contains("bluetooth") || q.contains("silent") || q.contains("driver")
-        val wantBright = q.contains("bright") || q.contains("screen") || q.contains("dim") || q.contains("dark")
-        val wantApp = q.contains("app") || q.contains("screen") || q.contains("this") || q.contains("here") || q.contains("what is")
-        val wantDl = q.contains("download") || q.contains("dl")
-        val wantClip = q.contains("clip") || q.contains("paste") || q.contains("copy") || q.contains("copied") || q.contains("summarize")
+            q.contains("sound") || q.contains("audio") || q.contains("bluetooth") || q.contains("silent") || q.contains("driver") ||
+            q.contains("musik") || q.contains("lagu") || q.contains("suara") || q.contains("hening")
+        val wantBright = q.contains("bright") || q.contains("screen") || q.contains("dim") || q.contains("dark") ||
+            q.contains("kecerahan") || q.contains("layar") || q.contains("redup") || q.contains("gelap")
+        val wantApp = q.contains("app") || q.contains("screen") || q.contains("this") || q.contains("here") || q.contains("what is") ||
+            q.contains("aplikasi") || q.contains("apa ini")
+        val wantDl = q.contains("download") || q.contains("dl") || q.contains("unduh")
+        val wantClip = q.contains("clip") || q.contains("paste") || q.contains("copy") || q.contains("copied") || q.contains("summarize") ||
+            q.contains("salin") || q.contains("tempel") || q.contains("ringkas")
 
         if (wantSchedule) {
             runCatching {

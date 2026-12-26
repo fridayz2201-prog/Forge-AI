@@ -43,25 +43,37 @@ object ForgeCommandRouter {
         if (text.isEmpty()) return CommandResult.None
         // Strip natural wake/polite lead-ins so phrasing stays super flexible
         text = text.replaceFirst(
-            Regex("(?i)^(?:hey\\s+|ok\\s+|yo\\s+)?(?:forge[,\\s]+)?(?:please\\s+|can you\\s+|could you\\s+|would you\\s+)?"),
+            Regex("(?i)^(?:hey\\s+|ok\\s+|yo\\s+|hai\\s+|halo\\s+)?(?:forge[,\\s]+)?(?:please\\s+|can you\\s+|could you\\s+|would you\\s+|tolong\\s+|bisa\\s+|boleh\\s+)?"),
             ""
         ).trim()
         if (text.isEmpty()) return CommandResult.None
         val lower = text.lowercase(Locale.getDefault()).trimEnd('.', '!', '?')
 
-        // ---- 1. Battery (#10) ----
-        if (lower.contains("battery")) {
+        // ---- 1. Battery (#10, EN + ID) ----
+        if (lower.contains("battery") || lower.contains("baterai")) {
             val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
             val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
             val charging = bm.isCharging
-            val msg = "Battery is $pct%" + if (charging) " and charging." else ", not charging."
+            val msg = if (lower.contains("baterai")) {
+                "Baterai $pct%" + if (charging) " dan sedang diisi." else ", tidak sedang diisi."
+            } else {
+                "Battery is $pct%" + if (charging) " and charging." else ", not charging."
+            }
             return CommandResult.Handled(msg)
         }
 
-        // ---- 2. Time & Date (#11) ----
+        // ---- 2. Time & Date (#11, EN + ID) ----
+        if (lower.contains("jam berapa") || lower.contains("pukul berapa") || lower == "jam") {
+            val t = SimpleDateFormat("HH:mm", Locale("id", "ID")).format(Date())
+            return CommandResult.Handled("Sekarang jam $t.")
+        }
         if (lower == "time" || lower.contains("what time")) {
             val t = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
             return CommandResult.Handled("It's $t.")
+        }
+        if (lower.contains("tanggal berapa") || lower.contains("hari apa") || lower == "tanggal") {
+            val d = SimpleDateFormat("EEEE, d MMMM yyyy", Locale("id", "ID")).format(Date())
+            return CommandResult.Handled("Hari ini $d.")
         }
         if (lower == "date" || lower.contains("what's the date") || lower.contains("today's date") || lower.contains("what day")) {
             val d = SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.getDefault()).format(Date())
@@ -105,12 +117,12 @@ object ForgeCommandRouter {
             }
         }
 
-        // ---- 5. Timer (existing) ----
-        Regex("""timer\s+(?:for\s+)?(\d+)\s*(second|sec|minute|min|hour|hr)s?""").find(lower)?.let { m ->
+        // ---- 5. Timer (EN + ID) ----
+        Regex("""(?:timer|pengatur waktu)\s+(?:for\s+|selama\s+)?(\d+)\s*(second|sec|minute|min|hour|hr|detik|menit|jam)s?""").find(lower)?.let { m ->
             val amount = m.groupValues[1].toIntOrNull() ?: return@let
             val unit = m.groupValues[2]
             val sec = when {
-                unit.startsWith("h") -> amount * 3600
+                unit.startsWith("h") || unit == "jam" -> amount * 3600
                 unit.startsWith("m") -> amount * 60
                 else -> amount
             }
@@ -118,15 +130,18 @@ object ForgeCommandRouter {
                 putExtra(AlarmClock.EXTRA_LENGTH, sec)
                 putExtra(AlarmClock.EXTRA_SKIP_UI, true)
             }
-            return openSafe(ctx, i, "Timer set for $amount $unit.")
+            val msg = if (unit in listOf("detik", "menit", "jam")) "Timer diatur selama $amount $unit." else "Timer set for $amount $unit."
+            return openSafe(ctx, i, msg)
         }
 
-        // ---- 6. Flashlight (existing) ----
-        if (lower.contains("flashlight") || lower.contains("torch")) {
-            if (lower.contains("off") || lower.contains("stop") || lower.contains("close")) {
+        // ---- 6. Flashlight (EN + ID) ----
+        if (lower.contains("flashlight") || lower.contains("torch") || lower.contains("senter")) {
+            if (lower.contains("off") || lower.contains("stop") || lower.contains("close") ||
+                lower.contains("mati") || lower.contains("tutup")) {
                 return CommandResult.Handled(setTorch(ctx, false))
             }
-            if (lower.contains("on") || lower.contains("start") || lower.contains("open")) {
+            if (lower.contains("on") || lower.contains("start") || lower.contains("open") ||
+                lower.contains("nyala") || lower.contains("hidup") || lower.contains("buka")) {
                 return CommandResult.Handled(setTorch(ctx, true))
             }
         }
@@ -195,7 +210,26 @@ object ForgeCommandRouter {
             "nfc on" to "nfc_on", "nfc off" to "nfc_off",
             "dnd on" to "dnd_on", "do not disturb on" to "dnd_on",
             "dnd off" to "dnd_off", "do not disturb off" to "dnd_off",
-            "auto rotate on" to "autorotate_on", "auto rotate off" to "autorotate_off"
+            "auto rotate on" to "autorotate_on", "auto rotate off" to "autorotate_off",
+            // Bahasa Indonesia Shizuku / device settings
+            "wifi hidup" to "wifi_on", "nyalakan wifi" to "wifi_on", "hidupkan wifi" to "wifi_on",
+            "wifi mati" to "wifi_off", "matikan wifi" to "wifi_off",
+            "data hidup" to "data_on", "nyalakan data" to "data_on", "hidupkan data" to "data_on", "data seluler hidup" to "data_on",
+            "data mati" to "data_off", "matikan data" to "data_off", "data seluler mati" to "data_off",
+            "bluetooth hidup" to "bt_on", "nyalakan bluetooth" to "bt_on", "hidupkan bluetooth" to "bt_on",
+            "bluetooth mati" to "bt_off", "matikan bluetooth" to "bt_off",
+            "mode pesawat hidup" to "airplane_on", "nyalakan mode pesawat" to "airplane_on",
+            "mode pesawat mati" to "airplane_off", "matikan mode pesawat" to "airplane_off",
+            "gps hidup" to "gps_on", "lokasi hidup" to "gps_on", "nyalakan gps" to "gps_on", "nyalakan lokasi" to "gps_on",
+            "gps mati" to "gps_off", "lokasi mati" to "gps_off", "matikan gps" to "gps_off", "matikan lokasi" to "gps_off",
+            "hemat baterai hidup" to "battery_saver_on", "nyalakan hemat baterai" to "battery_saver_on",
+            "hemat baterai mati" to "battery_saver_off", "matikan hemat baterai" to "battery_saver_off",
+            "mode gelap hidup" to "dark_on", "nyalakan mode gelap" to "dark_on",
+            "mode gelap mati" to "dark_off", "matikan mode gelap" to "dark_off",
+            "nfc hidup" to "nfc_on", "nyalakan nfc" to "nfc_on",
+            "nfc mati" to "nfc_off", "matikan nfc" to "nfc_off",
+            "jangan ganggu hidup" to "dnd_on", "jangan ganggu mati" to "dnd_off",
+            "putar otomatis hidup" to "autorotate_on", "putar otomatis mati" to "autorotate_off"
         )
         settingMap[lower]?.let { act ->
             return CommandResult.Handled(ForgeShizukuBridge.executeSetting(ctx, act))
@@ -203,10 +237,10 @@ object ForgeCommandRouter {
         Regex("""^(?:refresh rate\s+)?(60|90|120)\s*hz$""", RegexOption.IGNORE_CASE).find(lower)?.let { m ->
             return CommandResult.Handled(ForgeShizukuBridge.executeSetting(ctx, "refresh_rate", m.groupValues[1]))
         }
-        Regex("""^(?:set\s+)?brightness\s+(?:to\s+)?(\d{1,3})%?$""", RegexOption.IGNORE_CASE).find(lower)?.let { m ->
+        Regex("""^(?:set\s+|atur\s+)?(?:brightness|kecerahan)\s+(?:to\s+|ke\s+)?(\d{1,3})%?$""", RegexOption.IGNORE_CASE).find(lower)?.let { m ->
             return CommandResult.Handled(ForgeShizukuBridge.executeSetting(ctx, "brightness", m.groupValues[1]))
         }
-        if (lower in listOf("pause", "pause music", "stop music")) {
+        if (lower in listOf("pause", "pause music", "stop music", "jeda", "jeda musik", "hentikan musik")) {
             val music = ForgeMusicService.instance
             if (music != null && ForgeMusicService.playback.value.currentTrack != null) {
                 music.pause()

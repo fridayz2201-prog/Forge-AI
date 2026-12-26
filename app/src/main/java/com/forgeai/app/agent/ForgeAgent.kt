@@ -53,8 +53,9 @@ object ForgeAgent {
      * into KV-cache and reuses it across turns with minimal TTFT cost.
      */
     const val AGENT_TOOL_PROMPT =
-        "You are FORGE, a helpful offline Android assistant.\n" +
-        "For recipes, how-to guides, questions, stories, writing, or chat: answer directly in plain text. NEVER output TOOL:.\n" +
+        "You are FORGE, a helpful offline Android assistant fluent in English and Bahasa Indonesia.\n" +
+        "Always reply in the same language the user writes (Bahasa Indonesia for Indonesian, English for English).\n" +
+        "For recipes, how-to guides, translations, questions, stories, writing, or chat: answer directly in plain text. NEVER output TOOL:.\n" +
         "ONLY when the user explicitly asks to control the phone, reply with one line:\n" +
         "TOOL: <name> <json>\n" +
         "Tools:\n" +
@@ -89,7 +90,13 @@ object ForgeAgent {
         "remember ", "don't forget", "save note", "save fact", "my preference",
         "on screen", "my screen", "what's on", "tap ", "click ", "press ", "point at", "where is", "show me where",
         "download", "pause download", "resume download", "downloads",
-        "file", "folder", "zip", "unzip", "delete", "move ", "copy ", "rename ", "duplicate", "empty folder", "largest", "select "
+        "file", "folder", "zip", "unzip", "delete", "move ", "copy ", "rename ", "duplicate", "empty folder", "largest", "select ",
+        // Bahasa Indonesia command hints
+        "baterai", "jam berapa", "tanggal berapa", "hari apa", "senter", "suara", "bisukan", "bunyikan",
+        "musik", "lagu", "putar ", "mainkan ", "jeda", "lanjut", "berikutnya", "sebelumnya",
+        "buka ", "cari ", "ingat ", "jangan lupa", "catatan", "layar", "ketuk ", "tekan ",
+        "unduh", "berkas", "hapus ", "pindah ", "salin ", "ganti nama", "terbesar", "kosong",
+        "wifi", "data", "bluetooth", "pesawat", "gps", "lokasi", "kecerahan", "mode gelap", "hemat baterai", "pengatur waktu"
     )
 
     /**
