@@ -74,8 +74,7 @@ data class DownloadItem(
     val errorMessage: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val completedAt: Long = 0L,
-    val segments: List<DownloadSegment> = emptyList(),
-    val extractAudioAfter: Boolean = false
+    val segments: List<DownloadSegment> = emptyList()
 )
 
 data class DownloadSnapshot(

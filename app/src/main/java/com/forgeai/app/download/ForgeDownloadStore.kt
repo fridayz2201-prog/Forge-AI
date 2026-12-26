@@ -156,7 +156,6 @@ object ForgeDownloadStore {
                 .put("errorMessage", it.errorMessage ?: "")
                 .put("createdAt", it.createdAt)
                 .put("completedAt", it.completedAt)
-                .put("extractAudioAfter", it.extractAudioAfter)
             val segArr = JSONArray()
             for (seg in it.segments) {
                 segArr.put(
@@ -237,8 +236,7 @@ object ForgeDownloadStore {
                             errorMessage = o.optString("errorMessage", "").ifBlank { null },
                             createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                             completedAt = o.optLong("completedAt", 0L),
-                            segments = segs,
-                            extractAudioAfter = o.optBoolean("extractAudioAfter", false)
+                            segments = segs
                         )
                     )
                 }

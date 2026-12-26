@@ -12,7 +12,6 @@ import android.provider.Browser
 import android.view.KeyEvent
 import com.forgeai.app.core.ForgeMemoryVault
 import com.forgeai.app.core.ForgeShizukuBridge
-import com.forgeai.app.download.ForgeAudioExtractor
 import com.forgeai.app.files.ForgeFileOps
 import com.forgeai.app.download.ForgeDownloadService
 import com.forgeai.app.download.ForgeDownloadStore
@@ -73,7 +72,7 @@ object ForgeAgent {
         "- point_at {\"label\":\"button\"}\n" +
         "- tap_button {\"label\":\"button\"}\n" +
         "- device_setting {\"action\":\"wifi_on|wifi_off|data_on|data_off|bt_on|bt_off|airplane_on|airplane_off|gps_on|gps_off|battery_saver_on|battery_saver_off|sync_on|sync_off|dark_on|dark_off|nfc_on|nfc_off|dnd_on|dnd_off|autorotate_on|autorotate_off|refresh_rate|brightness|volume\",\"value\":\"\"}\n" +
-        "- download_file {\"url\":\"https://...\",\"as_audio\":true|false}\n" +
+        "- download_file {\"url\":\"https://...\"}\n" +
         "- download_ctrl {\"action\":\"pause|resume|status\"}\n" +
         "- file_op {\"op\":\"search|starts|ends|largest|largest_dirs|empty_dirs|dupes|old|size|list|info|open|select|move|copy|rename|mkdir|zip|unzip|delete\",\"q\":\"...\",\"to\":\"...\"}"
 
@@ -201,7 +200,7 @@ object ForgeAgent {
                 "read_screen" -> execReadScreen()
                 "point_at" -> execPointAt(call.args.optString("label", ""))
                 "tap_button" -> execTapButton(call.args.optString("label", ""))
-                "download_file" -> execDownloadFile(ctx, call.args.optString("url", ""), call.args.optBoolean("as_audio", false))
+                "download_file" -> execDownloadFile(ctx, call.args.optString("url", ""))
                 "download_ctrl" -> execDownloadCtrl(ctx, call.args.optString("action", "status"))
                 "file_op" -> execFileOp(ctx, call.args)
                 "device_setting" -> AgentExecResult(true, ForgeShizukuBridge.executeSetting(ctx, call.args.optString("action", "status"), call.args.optString("value", "")), "device_setting")
@@ -428,12 +427,9 @@ object ForgeAgent {
         }
     }
 
-    private fun execDownloadFile(ctx: Context, url: String, asAudio: Boolean): AgentExecResult {
+    private fun execDownloadFile(ctx: Context, url: String): AgentExecResult {
         val clean = url.trim()
         if (clean.isEmpty()) return AgentExecResult(false, "Provide a valid http/https URL to download.", "download_file")
-        if (asAudio) {
-            return AgentExecResult(true, ForgeAudioExtractor.startAudioDownload(ctx, clean), "download_file")
-        }
         val item = ForgeDownloadService.enqueueUrl(ctx, clean, autoStart = true)
             ?: return AgentExecResult(false, "Invalid download URL: '$clean'.", "download_file")
         return AgentExecResult(true, "Queued download '${item.filename}'.", "download_file")
