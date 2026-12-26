@@ -25,6 +25,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import rikka.shizuku.Shizuku
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,12 +76,30 @@ fun FeaturesScreen(
     var termuxStatus by remember { mutableStateOf(ForgeTermuxBridge.getStatus(ctx)) }
     var termuxApiReady by remember { mutableStateOf(ForgeTermuxBridge.isTermuxApiInstalled(ctx)) }
     var bridgeNote by remember { mutableStateOf("") }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    fun refreshBridges() {
+        shizukuStatus = ForgeShizukuBridge.getStatus(ctx)
+        termuxStatus = ForgeTermuxBridge.getStatus(ctx)
+        termuxApiReady = ForgeTermuxBridge.isTermuxApiInstalled(ctx)
+    }
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshBridges()
+        }
+        val szListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
+            refreshBridges()
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        runCatching { Shizuku.addRequestPermissionResultListener(szListener) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(obs)
+            runCatching { Shizuku.removeRequestPermissionResultListener(szListener) }
+        }
+    }
     val runCmdPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
-        termuxStatus = ForgeTermuxBridge.getStatus(ctx)
-        termuxApiReady = ForgeTermuxBridge.isTermuxApiInstalled(ctx)
-        shizukuStatus = ForgeShizukuBridge.getStatus(ctx)
+        refreshBridges()
     }
     val overlayPrefs = remember { ctx.getSharedPreferences("forge_overlay_prefs", Context.MODE_PRIVATE) }
     var showVoiceDialog by remember { mutableStateOf(false) }
@@ -232,21 +254,44 @@ fun FeaturesScreen(
                             }
                         }
                         Button(onClick = {
+                            refreshBridges()
                             val sz = ForgeShizukuBridge.getStatus(ctx)
-                            shizukuStatus = sz
-                            if (sz == ShizukuStatus.NEEDS_PERMISSION) {
-                                ForgeShizukuBridge.requestPermission()
-                            } else if (sz == ShizukuStatus.NOT_RUNNING) {
-                                ForgeShizukuBridge.openShizukuApp(ctx)
+                            when (sz) {
+                                ShizukuStatus.NOT_RUNNING -> {
+                                    ForgeShizukuBridge.openShizukuApp(ctx)
+                                    bridgeNote = "Start Shizuku, then tap Connect All again"
+                                    return@Button
+                                }
+                                ShizukuStatus.NEEDS_PERMISSION -> {
+                                    ForgeShizukuBridge.requestPermission()
+                                    bridgeNote = "Tap Allow on Shizuku popup"
+                                    return@Button
+                                }
+                                else -> Unit
                             }
                             val tx = ForgeTermuxBridge.getStatus(ctx)
-                            termuxStatus = tx
-                            termuxApiReady = ForgeTermuxBridge.isTermuxApiInstalled(ctx)
                             if (tx == TermuxBridgeStatus.NEEDS_PERMISSION) {
-                                runCmdPermLauncher.launch(ForgeTermuxBridge.RUN_COMMAND_PERMISSION)
+                                if (sz == ShizukuStatus.READY) {
+                                    val (ok, out) = ForgeShizukuBridge.runShell(
+                                        ctx,
+                                        "pm grant ${ctx.packageName} ${ForgeTermuxBridge.RUN_COMMAND_PERMISSION}"
+                                    )
+                                    refreshBridges()
+                                    if (termuxStatus == TermuxBridgeStatus.READY) {
+                                        bridgeNote = "Shizuku + Termux connected!"
+                                    } else {
+                                        val msg = out.trim().take(80)
+                                        bridgeNote = if (ok && msg.isEmpty()) "Still denied — check Termux source (F-Droid/GitHub)" else msg.ifEmpty { "pm grant failed" }
+                                    }
+                                } else {
+                                    runCmdPermLauncher.launch(ForgeTermuxBridge.RUN_COMMAND_PERMISSION)
+                                    bridgeNote = "Allow Termux permission popup"
+                                }
+                            } else if (tx == TermuxBridgeStatus.READY) {
+                                bridgeNote = "Bridges connected (0 idle RAM)"
+                            } else {
+                                bridgeNote = "Install Termux from F-Droid or GitHub"
                             }
-                            val copied = ForgeTermuxBridge.copyBootstrapCommand(ctx)
-                            bridgeNote = if (copied) "Setup cmd copied — paste once in Termux" else "Bridges checked"
                         }) {
                             Text("Connect All")
                         }
