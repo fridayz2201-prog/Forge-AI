@@ -28,8 +28,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.forgeai.app.core.ForgeShizukuBridge
+import com.forgeai.app.core.ForgeTermuxBridge
 import com.forgeai.app.core.ShizukuStatus
+import com.forgeai.app.core.TermuxBridgeStatus
 import com.forgeai.app.download.DownloadStatus
 import com.forgeai.app.download.ForgeDownloadStore
 import com.forgeai.app.download.formatSpeed
@@ -65,6 +69,16 @@ fun FeaturesScreen(
     var driverOn by remember { mutableStateOf(ForgeMusicLibrary.loadDriverModePref(ctx)) }
     var driverVol by remember { mutableIntStateOf(ForgeMusicLibrary.loadDriverVolumePref(ctx)) }
     var shizukuStatus by remember { mutableStateOf(ForgeShizukuBridge.getStatus(ctx)) }
+    var termuxStatus by remember { mutableStateOf(ForgeTermuxBridge.getStatus(ctx)) }
+    var termuxApiReady by remember { mutableStateOf(ForgeTermuxBridge.isTermuxApiInstalled(ctx)) }
+    var bridgeNote by remember { mutableStateOf("") }
+    val runCmdPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        termuxStatus = ForgeTermuxBridge.getStatus(ctx)
+        termuxApiReady = ForgeTermuxBridge.isTermuxApiInstalled(ctx)
+        shizukuStatus = ForgeShizukuBridge.getStatus(ctx)
+    }
     val overlayPrefs = remember { ctx.getSharedPreferences("forge_overlay_prefs", Context.MODE_PRIVATE) }
     var showVoiceDialog by remember { mutableStateOf(false) }
     val allowedVoices = ForgeOverlayService.ALLOWED_HUD_VOICES
@@ -205,35 +219,36 @@ fun FeaturesScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Shizuku Bridge", style = MaterialTheme.typography.titleSmall, color = softText)
+                            Text("All Bridges (0 idle RAM)", style = MaterialTheme.typography.titleSmall, color = softText)
                             Text(
-                                when (shizukuStatus) {
-                                    ShizukuStatus.READY -> "Connected — full device settings unlocked"
-                                    ShizukuStatus.NEEDS_PERMISSION -> "Running — tap Allow to wire to FORGE"
-                                    ShizukuStatus.NOT_RUNNING -> "Installed — start Shizuku to unlock settings"
-                                    ShizukuStatus.NOT_INSTALLED -> "Not installed (optional for system toggles)"
-                                },
+                                "Shizuku: ${if (shizukuStatus == ShizukuStatus.READY) "ON" else "OFF"} • " +
+                                    "Termux: ${if (termuxStatus == TermuxBridgeStatus.READY) "ON" else "OFF"} • " +
+                                    "API: ${if (termuxApiReady) "ON" else "OFF"}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (shizukuStatus == ShizukuStatus.READY) Color(0xFF69C5A8) else mutedText
+                                color = if (shizukuStatus == ShizukuStatus.READY && termuxStatus == TermuxBridgeStatus.READY) Color(0xFF69C5A8) else mutedText
                             )
+                            if (bridgeNote.isNotEmpty()) {
+                                Text(bridgeNote, style = MaterialTheme.typography.labelSmall, color = Color(0xFF8AB4F8))
+                            }
                         }
-                        TextButton(onClick = {
-                            val st = ForgeShizukuBridge.getStatus(ctx)
-                            shizukuStatus = st
-                            if (st == ShizukuStatus.NEEDS_PERMISSION) {
+                        Button(onClick = {
+                            val sz = ForgeShizukuBridge.getStatus(ctx)
+                            shizukuStatus = sz
+                            if (sz == ShizukuStatus.NEEDS_PERMISSION) {
                                 ForgeShizukuBridge.requestPermission()
-                            } else if (st == ShizukuStatus.NOT_RUNNING) {
+                            } else if (sz == ShizukuStatus.NOT_RUNNING) {
                                 ForgeShizukuBridge.openShizukuApp(ctx)
                             }
+                            val tx = ForgeTermuxBridge.getStatus(ctx)
+                            termuxStatus = tx
+                            termuxApiReady = ForgeTermuxBridge.isTermuxApiInstalled(ctx)
+                            if (tx == TermuxBridgeStatus.NEEDS_PERMISSION) {
+                                runCmdPermLauncher.launch(ForgeTermuxBridge.RUN_COMMAND_PERMISSION)
+                            }
+                            val copied = ForgeTermuxBridge.copyBootstrapCommand(ctx)
+                            bridgeNote = if (copied) "Setup cmd copied — paste once in Termux" else "Bridges checked"
                         }) {
-                            Text(
-                                when (shizukuStatus) {
-                                    ShizukuStatus.READY -> "Refresh"
-                                    ShizukuStatus.NEEDS_PERMISSION -> "Allow"
-                                    ShizukuStatus.NOT_RUNNING -> "Open"
-                                    ShizukuStatus.NOT_INSTALLED -> "Check"
-                                }
-                            )
+                            Text("Connect All")
                         }
                     }
 

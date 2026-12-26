@@ -14,6 +14,7 @@ import android.provider.CalendarContract
 import android.provider.Settings
 import android.view.KeyEvent
 import com.forgeai.app.core.ForgeShizukuBridge
+import com.forgeai.app.core.ForgeTermuxBridge
 import com.forgeai.app.files.ForgeFileOps
 import com.forgeai.app.download.ForgeDownloadService
 import com.forgeai.app.download.ForgeDownloadStore
@@ -184,6 +185,36 @@ object ForgeCommandRouter {
         if (lower in listOf("driver mode off", "turn off driver mode", "disable driver mode")) {
             ForgeMusicService.setDriverMode(ctx, false)
             return CommandResult.Handled("Driver Mode OFF.")
+        }
+
+        // ---- Fast-lane Termux + Termux:API + real yt-dlp (zero AI wait, 0 idle RAM) ----
+        if (lower in listOf("bridge status", "status bridge", "termux status", "status termux", "bridges")) {
+            return CommandResult.Handled(ForgeTermuxBridge.statusSummary(ctx))
+        }
+        if (lower.startsWith("termux ") || lower.startsWith("jalankan ")) {
+            val cmd = text.substringAfter(' ').trim()
+            return CommandResult.Handled(ForgeTermuxBridge.runShell(ctx, cmd))
+        }
+        if (lower in listOf("wifi scan", "scan wifi", "pindai wifi")) {
+            return CommandResult.Handled(ForgeTermuxBridge.wifiScan(ctx))
+        }
+        if (lower in listOf("snap photo", "take photo", "ambil foto")) {
+            return CommandResult.Handled(ForgeTermuxBridge.snapPhoto(ctx))
+        }
+        Regex("""^ir\s+(\d{4,6})\s+([0-9,]+)$""", RegexOption.IGNORE_CASE).find(text.trim())?.let { m ->
+            val freq = m.groupValues[1].toIntOrNull() ?: 38000
+            return CommandResult.Handled(ForgeTermuxBridge.transmitIr(ctx, freq, m.groupValues[2]))
+        }
+        if (lower.contains("http://") || lower.contains("https://")) {
+            val url = extractFirstUrl(text)
+            val isYt = url != null && (url.contains("youtube.com/", ignoreCase = true) || url.contains("youtu.be/", ignoreCase = true))
+            if (url != null && isYt) {
+                return if (lower.contains("mp3") || lower.contains("audio") || lower.contains("suara")) {
+                    CommandResult.Handled(ForgeTermuxBridge.downloadYtMp3(ctx, url))
+                } else {
+                    CommandResult.Handled(ForgeTermuxBridge.downloadYtVideo(ctx, url))
+                }
+            }
         }
 
         // ---- Fast-lane Device Settings via Native APIs / Shizuku (zero AI wait) ----
