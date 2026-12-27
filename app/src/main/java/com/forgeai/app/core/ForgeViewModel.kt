@@ -715,14 +715,16 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                         override fun onToken(token: String) {
                             tokCount += 1
                             streamSb.append(token)
-                            // Zero-allocation fast check: only allocate String when TOOL: ... } actually appears
-                            if (allowAgentTools && !earlyStoppedForTool && tokCount >= 5 && streamSb.length <= 240 &&
-                                streamSb.indexOf("TOOL:") >= 0 && streamSb.indexOf("}") >= 0 &&
-                                ForgeAgent.hasCompleteToolLine(streamSb.toString())
-                            ) {
-                                earlyStoppedForTool = true
-                                ForgeNative.nativeStopGeneration()
-                                return
+                            // Zero-allocation fast check: only allocate String when '}' appears after 'TOOL:'
+                            if (allowAgentTools && !earlyStoppedForTool && tokCount >= 5 && streamSb.length <= 240) {
+                                val toolIdx = streamSb.indexOf("TOOL:")
+                                if (toolIdx >= 0 && streamSb.indexOf("}", toolIdx) > toolIdx &&
+                                    ForgeAgent.hasCompleteToolLine(streamSb.toString())
+                                ) {
+                                    earlyStoppedForTool = true
+                                    ForgeNative.nativeStopGeneration()
+                                    return
+                                }
                             }
                             val now = System.currentTimeMillis()
                             if (tokCount == 1 || now - lastUiPushMs >= 100L) {

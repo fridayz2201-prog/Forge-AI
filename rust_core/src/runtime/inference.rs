@@ -5,34 +5,41 @@ use crate::storage::database::MessageRecord;
 /// Formats conversation history into a clean ChatML-compatible prompt suitable for
 /// small instruction-tuned GGUF models (Qwen, SmolLM, Llama, Phi, etc.).
 pub fn format_chat_prompt(system_prompt: &str, history: &[MessageRecord], user_message: &str) -> String {
-    let mut out = String::new();
-    if !system_prompt.trim().is_empty() {
+    let sys = system_prompt.trim();
+    let usr = user_message.trim();
+    let start = history.len().saturating_sub(4);
+    let est = sys.len() + usr.len() + (history.len() - start) * 280 + 160;
+    let mut out = String::with_capacity(est);
+
+    if !sys.is_empty() {
         out.push_str("<|im_start|>system\n");
-        out.push_str(system_prompt.trim());
+        out.push_str(sys);
         out.push_str("\n<|im_end|>\n");
     }
 
     // Keep only the most recent 4 messages and cap old bodies to reduce prompt prefill wait on mobile.
-    let start = history.len().saturating_sub(4);
     for msg in &history[start..] {
-        let role = match msg.role.as_str() {
-            "user" => "user",
-            "assistant" => "assistant",
-            _ => "user",
+        let (role, max_chars) = if msg.role == "assistant" {
+            ("assistant", 320)
+        } else {
+            ("user", 240)
         };
         let trimmed = msg.content.trim();
-        let max_chars = if role == "assistant" { 320 } else { 240 };
-        let body: String = if trimmed.chars().count() > max_chars {
-            let cut: String = trimmed.chars().take(max_chars).collect();
-            format!("{cut}...")
-        } else {
-            trimmed.to_string()
-        };
-        out.push_str(&format!("<|im_start|>{role}\n{body}\n<|im_end|>\n"));
+        out.push_str("<|im_start|>");
+        out.push_str(role);
+        out.push('\n');
+        match trimmed.char_indices().nth(max_chars) {
+            Some((byte_idx, _)) => {
+                out.push_str(&trimmed[..byte_idx]);
+                out.push_str("...");
+            }
+            None => out.push_str(trimmed),
+        }
+        out.push_str("\n<|im_end|>\n");
     }
 
     out.push_str("<|im_start|>user\n");
-    out.push_str(user_message.trim());
+    out.push_str(usr);
     out.push_str("\n<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n");
     out
 }

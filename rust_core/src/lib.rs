@@ -266,15 +266,23 @@ impl ForgeCore {
 
     pub fn unload_model(&self) {
         self.inference_cancel.store(true, Ordering::Relaxed);
-        self.engine.lock().unload_model();
-        if let Some(prev_id) = self.memory_guard.lock().loaded_model_id.clone() {
+        let avail = {
+            let mut eng = self.engine.lock();
+            eng.unload_model();
+            eng.is_backend_available()
+        };
+        let prev_id = {
+            let mut mg = self.memory_guard.lock();
+            let id = mg.loaded_model_id.clone();
+            mg.mark_unloaded();
+            id
+        };
+        if let Some(prev_id) = prev_id {
             let _ = self
                 .db
                 .update_model_runtime_status(&prev_id, "Unloaded", false);
             let _ = self.db.log_activity("runtime", "Unloaded active model");
         }
-        self.memory_guard.lock().mark_unloaded();
-        let avail = self.engine.lock().is_backend_available();
         *self.inference_status.lock() = if avail {
             "Ready (Idle)".to_string()
         } else {
@@ -324,17 +332,11 @@ impl ForgeCore {
         if !engine.is_loaded() {
             return Ok(false);
         }
-        let settings = self.db.load_settings()?;
         let history = self.db.list_messages(conversation_id)?;
-        let conv = self
-            .db
-            .list_conversations()?
-            .into_iter()
-            .find(|c| c.id == conversation_id);
-        let sys_prompt = conv
-            .as_ref()
-            .map(|c| c.system_prompt.clone())
-            .unwrap_or(settings.default_system_prompt);
+        let sys_prompt = match self.db.get_conversation_system_prompt(conversation_id)? {
+            Some(sp) => sp,
+            None => self.db.load_settings()?.default_system_prompt,
+        };
         let prompt = format_chat_prompt(&sys_prompt, &history, draft_text);
         engine.prefill_prompt(&prompt)
     }
@@ -347,15 +349,9 @@ impl ForgeCore {
     ) -> ForgeResult<MessageRecord> {
         let settings = self.db.load_settings()?;
         let history = self.db.list_messages(conversation_id)?;
-        let conv = self
-            .db
-            .list_conversations()?
-            .into_iter()
-            .find(|c| c.id == conversation_id);
-        let sys_prompt = conv
-            .as_ref()
-            .map(|c| c.system_prompt.clone())
-            .unwrap_or(settings.default_system_prompt.clone());
+        let conv_sys = self.db.get_conversation_system_prompt(conversation_id)?;
+        let conv_exists = conv_sys.is_some();
+        let sys_prompt = conv_sys.unwrap_or_else(|| settings.default_system_prompt.clone());
 
         let user_rec = MessageRecord {
             id: Uuid::new_v4().to_string(),
@@ -385,18 +381,17 @@ impl ForgeCore {
             .lock()
             .generate_streaming(&params, &self.inference_cancel, &mut on_token);
 
-        self.memory_guard.lock().touch();
-        *self.inference_status.lock() = match self.memory_guard.lock().loaded_model_name.as_deref() {
-            Some(name) => format!("Loaded: {name} (Idle)"),
-            None => "Ready (Idle)".to_string(),
+        let next_status = {
+            let mut mg = self.memory_guard.lock();
+            mg.touch();
+            match mg.loaded_model_name.as_deref() {
+                Some(name) => format!("Loaded: {name} (Idle)"),
+                None => "Ready (Idle)".to_string(),
+            }
         };
+        *self.inference_status.lock() = next_status;
 
         let output = gen_res?;
-        let conv_exists = self
-            .db
-            .list_conversations()?
-            .iter()
-            .any(|c| c.id == conversation_id);
         let assistant_rec = MessageRecord {
             id: Uuid::new_v4().to_string(),
             conversation_id: conversation_id.to_string(),

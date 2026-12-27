@@ -183,7 +183,7 @@ impl InferenceEngine for LlamaCppEngine {
             }
             let c_path = CString::new(model_path.to_string_lossy().as_bytes())
                 .map_err(|_| ForgeError::InvalidInput("Invalid model path".to_string()))?;
-            let mut err_buf = vec![0u8; 512];
+            let mut err_buf = [0u8; 512];
             let ptr = unsafe {
                 (fns.load_model)(
                     c_path.as_ptr(),
@@ -280,11 +280,11 @@ impl InferenceEngine for LlamaCppEngine {
             let mut state = StreamState {
                 cancel_flag,
                 on_token,
-                collected: String::new(),
+                collected: String::with_capacity((params.max_tokens as usize).min(1024) * 4),
             };
             let mut out_tokens: c_int = 0;
             let mut out_ttft_ms: i64 = 0;
-            let mut err_buf = vec![0u8; 512];
+            let mut err_buf = [0u8; 512];
 
             let rc = unsafe {
                 (fns.generate)(

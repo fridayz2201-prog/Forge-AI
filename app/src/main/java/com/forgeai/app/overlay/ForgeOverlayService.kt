@@ -1419,6 +1419,9 @@ class ForgeOverlayService : Service() {
                         val now = System.currentTimeMillis()
                         if (now - lastHudPushMs >= 50L || lastHudPushMs == 0L) {
                             lastHudPushMs = now
+                            // Avoid allocating/scanning full buffer while still inside an unclosed <think> block
+                            val thinkStart = acc.indexOf("<think>")
+                            if (thinkStart >= 0 && acc.indexOf("</think>", thinkStart + 7) < 0) return
                             val clean = stripThink(acc.toString())
                             if (clean.isNotEmpty()) {
                                 if (thinkingDotsActive) stopThinkingDots()

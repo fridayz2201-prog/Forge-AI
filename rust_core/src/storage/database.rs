@@ -378,6 +378,17 @@ impl ForgeDatabase {
         Ok(())
     }
 
+    pub fn get_conversation_system_prompt(&self, id: &str) -> ForgeResult<Option<String>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT system_prompt FROM conversations WHERE id = ?1 LIMIT 1")?;
+        let mut rows = stmt.query([id])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some(row.get(0)?))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn list_conversations(&self) -> ForgeResult<Vec<ConversationRecord>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(

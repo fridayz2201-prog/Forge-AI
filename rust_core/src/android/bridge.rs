@@ -9,10 +9,11 @@ mod jni_impl {
     use crate::ForgeCore;
     use chrono::Utc;
     use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
+    use jni::signature::{Primitive, ReturnType};
     use jni::sys::{jboolean, jint, jstring};
     use jni::JNIEnv;
     use once_cell::sync::OnceCell;
-    use serde_json::{json, Value};
+    use serde_json::json;
     use std::path::Path;
     use std::sync::Arc;
     use tokio::runtime::Runtime;
@@ -418,26 +419,36 @@ mod jni_impl {
             Ok(s) => s,
             Err(e) => return to_jstring(&mut env, err_json(e)),
         };
-        let jvm = env.get_java_vm().ok();
-        let cb_ref: Option<GlobalRef> = if !callback.is_null() {
-            env.new_global_ref(callback).ok()
+        // Cache JMethodID once and reuse the current thread's JNIEnv inside the synchronous callback.
+        // Eliminates per-token attach_current_thread() + GetMethodID reflection lookups and frees local refs.
+        let cb_ctx = if !callback.is_null() {
+            env.new_global_ref(&callback).ok().and_then(|cb_ref| {
+                let cls = env.get_object_class(&callback).ok()?;
+                let mid = env
+                    .get_method_id(&cls, "onToken", "(Ljava/lang/String;)V")
+                    .ok()?;
+                let _ = env.delete_local_ref(cls);
+                Some((cb_ref, mid))
+            })
         } else {
             None
         };
+        let mut cb_env = unsafe { env.unsafe_clone() };
 
         let out = get_core()
             .and_then(|c| {
                 c.generate_chat_reply(&id, &msg, |tok| {
-                    if let (Some(vm), Some(cb)) = (&jvm, &cb_ref) {
-                        if let Ok(mut e) = vm.attach_current_thread() {
-                            if let Ok(jtok) = e.new_string(tok) {
-                                let _ = e.call_method(
+                    if let Some((cb, mid)) = &cb_ctx {
+                        if let Ok(jtok) = cb_env.new_string(tok) {
+                            unsafe {
+                                let _ = cb_env.call_method_unchecked(
                                     cb.as_obj(),
-                                    "onToken",
-                                    "(Ljava/lang/String;)V",
-                                    &[JValue::Object(&jtok)],
+                                    *mid,
+                                    ReturnType::Primitive(Primitive::Void),
+                                    &[JValue::Object(&jtok).as_jni()],
                                 );
                             }
+                            let _ = cb_env.delete_local_ref(jtok);
                         }
                     }
                 })
@@ -465,12 +476,12 @@ mod jni_impl {
         conv_id: JString,
         draft_text: JString,
     ) -> jni::sys::jboolean {
-        let cid = match env.get_string(&conv_id) {
-            Ok(s) => s.to_string_lossy().to_string(),
+        let cid = match get_str(&mut env, &conv_id) {
+            Ok(s) => s,
             Err(_) => return 0,
         };
-        let draft = match env.get_string(&draft_text) {
-            Ok(s) => s.to_string_lossy().to_string(),
+        let draft = match get_str(&mut env, &draft_text) {
+            Ok(s) => s,
             Err(_) => return 0,
         };
         let ok = CORE
@@ -539,9 +550,7 @@ mod jni_impl {
             Ok(s) => s,
             Err(e) => return to_jstring(&mut env, err_json(e)),
         };
-        let parsed: AppSettings = match serde_json::from_str::<Value>(&raw)
-            .and_then(|v| serde_json::from_value(v))
-        {
+        let parsed: AppSettings = match serde_json::from_str::<AppSettings>(&raw) {
             Ok(s) => s,
             Err(e) => return to_jstring(&mut env, err_json(format!("Invalid settings JSON: {e}"))),
         };

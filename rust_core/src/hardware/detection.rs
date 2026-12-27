@@ -33,9 +33,10 @@ impl HardwareInfo {
 
         let safe_model_budget_mb = compute_safe_budget_mb(total_ram_mb, available_ram_mb);
 
-        let soc_hint = if device_model.to_ascii_lowercase().contains("m2007j20")
-            || device_model.to_ascii_lowercase().contains("poco x3")
-            || device_model.to_ascii_lowercase().contains("surya")
+        let dm_lower = device_model.to_ascii_lowercase();
+        let soc_hint = if dm_lower.contains("m2007j20")
+            || dm_lower.contains("poco x3")
+            || dm_lower.contains("surya")
         {
             "Snapdragon 732G (Kryo 470)".to_string()
         } else {

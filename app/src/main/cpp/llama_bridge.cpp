@@ -1,10 +1,6 @@
 #include "llama_bridge.h"
 
 #include <algorithm>
-#if defined(__ANDROID__)
-#include <sched.h>
-#include <unistd.h>
-#endif
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -19,24 +15,6 @@
 #pragma GCC diagnostic pop
 #endif
 
-
-static void pin_to_big_cores_if_applicable(int n_threads) {
-#if defined(__ANDROID__)
-    if (n_threads <= 2) {
-        const long n_cpus = sysconf(_SC_NPROCESSORS_CONF);
-        if (n_cpus == 8) {
-            // Snapdragon 732G (Poco X3 NFC): cores 6 & 7 are the 2 fast Cortex-A76 cores
-            cpu_set_t cpuset;
-            CPU_ZERO(&cpuset);
-            CPU_SET(6, &cpuset);
-            CPU_SET(7, &cpuset);
-            sched_setaffinity(0, sizeof(cpuset), &cpuset);
-        }
-    }
-#else
-    (void)n_threads;
-#endif
-}
 
 static void write_err(char* buf, int len, const char* msg) {
     if (!buf || len <= 0) return;
@@ -82,6 +60,9 @@ struct ForgeLlamaHandle {
     int n_ctx = 1024;
     int n_threads = 2;
     std::vector<llama_token> last_tokens;
+    std::vector<llama_token> scratch_tokens;
+    std::string utf8_pending;
+    std::string send_buf;
     bool supports_prefix_reuse = true;
     std::mutex busy_mutex;
 };
@@ -150,8 +131,10 @@ extern "C" void* forge_llama_load_model(
     handle->n_ctx = static_cast<int>(cparams.n_ctx);
     handle->n_threads = cparams.n_threads;
 
-    // #18: 1-token warm-up so OS pages and CPU caches are hot before the first message
-    pin_to_big_cores_if_applicable(handle->n_threads);
+    handle->utf8_pending.reserve(256);
+    handle->send_buf.reserve(256);
+
+    // 1-token warm-up so OS pages and CPU caches are hot before the first message
     const llama_vocab* vocab = llama_model_get_vocab(model);
     if (vocab) {
         llama_token warm_tok = llama_vocab_bos(vocab);
@@ -167,14 +150,16 @@ extern "C" void* forge_llama_load_model(
 extern "C" void forge_llama_free_model(void* raw) {
     if (!raw) return;
     auto* handle = static_cast<ForgeLlamaHandle*>(raw);
-    pin_to_big_cores_if_applicable(handle->n_threads);
-    if (handle->ctx) {
+    {
+        std::lock_guard<std::mutex> guard(handle->busy_mutex);
+        if (handle->ctx) {
         llama_free(handle->ctx);
         handle->ctx = nullptr;
     }
-    if (handle->model) {
-        llama_model_free(handle->model);
-        handle->model = nullptr;
+        if (handle->model) {
+            llama_model_free(handle->model);
+            handle->model = nullptr;
+        }
     }
     delete handle;
 }
@@ -200,8 +185,6 @@ extern "C" int forge_llama_generate(
 
     auto* handle = static_cast<ForgeLlamaHandle*>(raw);
     std::lock_guard<std::mutex> guard(handle->busy_mutex);
-    // Pin THIS worker thread (Dispatchers.IO) to the 2 fast Cortex-A76 cores (#6-7) on Snapdragon 732G
-    pin_to_big_cores_if_applicable(handle->n_threads);
     const llama_vocab* vocab = llama_model_get_vocab(handle->model);
     if (!vocab) {
         write_err(err_buf, err_buf_len, "Model vocabulary unavailable");
@@ -209,7 +192,11 @@ extern "C" int forge_llama_generate(
     }
 
     const int prompt_len = static_cast<int>(std::strlen(prompt));
-    std::vector<llama_token> tokens(static_cast<size_t>(prompt_len) + 8);
+    auto& tokens = handle->scratch_tokens;
+    const size_t min_cap = static_cast<size_t>(prompt_len) + 8;
+    if (tokens.size() < min_cap) {
+        tokens.resize(min_cap);
+    }
     int n_prompt = llama_tokenize(vocab, prompt, prompt_len, tokens.data(), static_cast<int>(tokens.size()), true, true);
     if (n_prompt < 0) {
         tokens.resize(static_cast<size_t>(-n_prompt));
@@ -269,7 +256,13 @@ extern "C" int forge_llama_generate(
             return -1;
         }
     }
-    handle->last_tokens = tokens;
+    // Swap instead of copying the entire prompt token vector.
+    // Reserve space for generated tokens so push_back never reallocates in the hot loop.
+    std::swap(handle->last_tokens, tokens);
+    const size_t max_expected = static_cast<size_t>(std::min(handle->n_ctx, n_prompt + std::max(0, max_tokens)));
+    if (handle->last_tokens.capacity() < max_expected) {
+        handle->last_tokens.reserve(max_expected);
+    }
 
     llama_sampler* smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
     llama_sampler_chain_add(
@@ -286,7 +279,37 @@ extern "C" int forge_llama_generate(
 
     int result_code = 0;
     char piece_buf[256];
-    std::string utf8_pending;
+    std::string& utf8_pending = handle->utf8_pending;
+    std::string& send_buf = handle->send_buf;
+    utf8_pending.clear();
+    send_buf.clear();
+
+    // First token is flushed immediately for lowest TTFT; subsequent tokens are
+    // batched (~40ms or >=32 bytes) to cut cross-language JNI callback overhead.
+    auto last_flush = t_start;
+    constexpr int64_t kBatchIntervalMs = 40;
+    constexpr size_t kBatchByteThreshold = 32;
+
+    auto flush_utf8 = [&](bool force) -> int {
+        if (utf8_pending.empty() || !callback) return 0;
+        const size_t ready = valid_utf8_prefix_len(utf8_pending);
+        const size_t n_send = force ? utf8_pending.size() : ready;
+        if (n_send == 0) return 0;
+
+        send_buf.assign(utf8_pending.data(), n_send);
+        utf8_pending.erase(0, n_send);
+        if (first_token) {
+            const auto t_first = std::chrono::steady_clock::now();
+            if (out_ttft_ms) {
+                *out_ttft_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_first - t_start).count();
+            }
+            first_token = false;
+            last_flush = t_first;
+        } else {
+            last_flush = std::chrono::steady_clock::now();
+        }
+        return callback(send_buf.c_str(), user_data);
+    };
 
     for (int i = 0; i < max_tokens && (n_prompt + i) < handle->n_ctx; ++i) {
         llama_token next_tok = llama_sampler_sample(smpl, handle->ctx, -1);
@@ -299,18 +322,10 @@ extern "C" int forge_llama_generate(
         int n_piece = llama_token_to_piece(vocab, next_tok, piece_buf, sizeof(piece_buf) - 1, 0, true);
         if (n_piece > 0) {
             utf8_pending.append(piece_buf, static_cast<size_t>(n_piece));
-            const size_t ready = valid_utf8_prefix_len(utf8_pending);
-            if (ready > 0) {
-                std::string chunk = utf8_pending.substr(0, ready);
-                utf8_pending.erase(0, ready);
-                if (first_token) {
-                    const auto t_first = std::chrono::steady_clock::now();
-                    if (out_ttft_ms) {
-                        *out_ttft_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_first - t_start).count();
-                    }
-                    first_token = false;
-                }
-                if (callback && callback(chunk.c_str(), user_data) != 0) {
+            const auto now = std::chrono::steady_clock::now();
+            const int64_t since_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_flush).count();
+            if (first_token || utf8_pending.size() >= kBatchByteThreshold || since_ms >= kBatchIntervalMs) {
+                if (flush_utf8(false) != 0) {
                     result_code = 1; // Cancelled
                     break;
                 }
@@ -327,8 +342,8 @@ extern "C" int forge_llama_generate(
         }
     }
 
-    if (result_code == 0 && !utf8_pending.empty() && callback) {
-        callback(utf8_pending.c_str(), user_data);
+    if (result_code == 0 && !utf8_pending.empty()) {
+        flush_utf8(true);
     }
 
     llama_sampler_free(smpl);
@@ -345,12 +360,15 @@ extern "C" int forge_llama_prefill(void* raw, const char* prompt) {
     std::unique_lock<std::mutex> lock(handle->busy_mutex, std::try_to_lock);
     if (!lock.owns_lock()) return 0;
 
-    pin_to_big_cores_if_applicable(handle->n_threads);
     const llama_vocab* vocab = llama_model_get_vocab(handle->model);
     if (!vocab) return -1;
 
     const int prompt_len = static_cast<int>(std::strlen(prompt));
-    std::vector<llama_token> tokens(static_cast<size_t>(prompt_len) + 8);
+    auto& tokens = handle->scratch_tokens;
+    const size_t min_cap = static_cast<size_t>(prompt_len) + 8;
+    if (tokens.size() < min_cap) {
+        tokens.resize(min_cap);
+    }
     int n_prompt = llama_tokenize(vocab, prompt, prompt_len, tokens.data(), static_cast<int>(tokens.size()), true, true);
     if (n_prompt < 0) {
         tokens.resize(static_cast<size_t>(-n_prompt));
@@ -386,7 +404,7 @@ extern "C" int forge_llama_prefill(void* raw, const char* prompt) {
             return -1;
         }
     }
-    handle->last_tokens = tokens;
+    std::swap(handle->last_tokens, tokens);
     return 0;
 }
 
