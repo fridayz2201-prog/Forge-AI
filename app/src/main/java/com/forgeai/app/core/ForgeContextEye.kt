@@ -41,7 +41,13 @@ object ForgeContextEye {
     private val CTX_PREFIX_RE = Regex("""^\[[^\]]{6,160}\]\s*""")
 
     fun stripCtxTag(text: String): String {
-        return CTX_PREFIX_RE.replaceFirst(text, "")
+        var out = text
+        var guard = 0
+        while (guard < 4 && CTX_PREFIX_RE.containsMatchIn(out)) {
+            out = CTX_PREFIX_RE.replaceFirst(out, "")
+            guard++
+        }
+        return out
     }
 
     fun buildCompactLine(

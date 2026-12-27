@@ -17,7 +17,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,6 +37,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.forgeai.app.core.ForgeSkill
+import com.forgeai.app.core.ForgeSkills
 import com.forgeai.app.core.ForgeUiState
 import com.forgeai.app.ui.components.ConfirmActionDialog
 
@@ -203,6 +208,14 @@ fun ChatScreen(
     var input by remember { mutableStateOf("") }
     var showClearDialog by remember { mutableStateOf(false) }
     var showThreadsSheet by remember { mutableStateOf(false) }
+    var showCommandsSheet by remember { mutableStateOf(false) }
+    var showSkillsSheet by remember { mutableStateOf(false) }
+    var showAddSkillDialog by remember { mutableStateOf(false) }
+    var skills by remember { mutableStateOf(ForgeSkills.loadAll(ctx)) }
+    var newSkillName by remember { mutableStateOf("") }
+    var newSkillDesc by remember { mutableStateOf("") }
+    var newSkillRule by remember { mutableStateOf("") }
+    var newSkillTriggers by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
     LaunchedEffect(state.messages.size, state.streamingBuffer.length / 64, state.isGenerating) {
@@ -222,6 +235,293 @@ fun ChatScreen(
                 onClearAll()
             },
             onDismiss = { showClearDialog = false }
+        )
+    }
+
+
+    if (showCommandsSheet) {
+        val commandGroups = listOf(
+            "Bridges & Termux" to listOf(
+                "bridge status" to "Show Shizuku, Termux, and API status",
+                "termux ls /sdcard/Download" to "Run any shell/Python command in Termux",
+                "mp3 https://youtu.be/" to "Download real MP3 via Termux yt-dlp",
+                "wifi scan" to "Scan nearby Wi-Fi (Termux:API)",
+                "snap photo" to "Take back camera photo (Termux:API)",
+                "ir 38000 9000,4500,560,560" to "Send IR signal (Poco X3 NFC blaster)"
+            ),
+            "Device Settings (Shizuku, EN + ID)" to listOf(
+                "wifi on" to "Toggle Wi-Fi (also: wifi off / wifi hidup / mati)",
+                "data on" to "Toggle mobile data (also: data off / hidup / mati)",
+                "bluetooth on" to "Toggle Bluetooth (also: bluetooth off / hidup / mati)",
+                "airplane mode on" to "Toggle airplane mode (mode pesawat hidup/mati)",
+                "gps on" to "Toggle location (lokasi hidup/mati)",
+                "dark mode on" to "Toggle dark mode (mode gelap hidup/mati)",
+                "battery saver on" to "Toggle battery saver (hemat baterai hidup/mati)",
+                "120hz" to "Switch refresh rate (60hz / 90hz / 120hz)",
+                "brightness 70" to "Set brightness (also: kecerahan 70)",
+                "nfc on" to "Toggle NFC (also: nfc off / hidup / mati)",
+                "dnd on" to "Toggle Do Not Disturb (jangan ganggu hidup/mati)",
+                "auto rotate on" to "Toggle auto rotate (putar otomatis hidup/mati)",
+                "driver mode on" to "2x HUD circles & big music UI (driver mode off)"
+            ),
+            "Phone, Clock & Music (EN + ID)" to listOf(
+                "battery" to "Check battery % (also: baterai)",
+                "time" to "Current time (also: jam berapa)",
+                "date" to "Today's date (also: tanggal berapa)",
+                "flashlight on" to "Torch on/off (nyalakan/matikan senter)",
+                "alarm 07:30" to "Set alarm (or: show alarm)",
+                "timer 5 min" to "Set timer (pengatur waktu 5 menit)",
+                "note " to "Save a quick note",
+                "play music" to "Play / pause / next / previous / shuffle music",
+                "call " to "Open dialer for number or contact"
+            ),
+            "Downloads & Files" to listOf(
+                "download https://" to "Direct HTTP download (MP4, ZIP, GGUF, APK)",
+                "download status" to "Show active/queued downloads",
+                "largest files" to "Find biggest files on phone",
+                "largest folders" to "Find heaviest folders on phone",
+                "empty folders" to "Find 0-byte folders",
+                "delete zero byte folders" to "Stage deleting 0-byte folders (confirm delete)",
+                "duplicate files" to "Find duplicate files",
+                "find files " to "Search files by name (starts with / ends with)",
+                "zip selected" to "Compress selected files (or: unzip <path>)"
+            ),
+            "Apps, Web & Quick Tools" to listOf(
+                "open " to "Launch any installed app",
+                "search " to "Search in Brave/Google",
+                "open youtube" to "Open YouTube in Brave",
+                "auto scroll 3 min" to "Auto-scroll screen (1-10 min; stop auto scroll)",
+                "15% of 200" to "Quick math & unit conversions (km/mi, kg/lb, c/f)"
+            )
+        )
+        ModalBottomSheet(
+            onDismissRequest = { showCommandsSheet = false },
+            containerColor = Color(0xFF131A26)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "FORGE Commands (tap to insert)",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = ChatTextPrimary
+                )
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    commandGroups.forEach { (group, cmds) ->
+                        item {
+                            Text(
+                                group,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFF8AB4F8),
+                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                            )
+                        }
+                        items(cmds) { (cmd, desc) ->
+                            Surface(
+                                color = InputBgColor,
+                                shape = RoundedCornerShape(12.dp),
+                                onClick = {
+                                    input = cmd
+                                    showCommandsSheet = false
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                                    Text(
+                                        cmd,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = ChatTextPrimary
+                                    )
+                                    Text(
+                                        desc,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ChatTextMuted
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    if (showSkillsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSkillsSheet = false },
+            containerColor = Color(0xFF131A26)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Agent Skills",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = ChatTextPrimary
+                        )
+                        Text(
+                            "Max 2 compact rules injected per turn to stay fast.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ChatTextMuted
+                        )
+                    }
+                    FilledTonalButton(onClick = { showAddSkillDialog = true }) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add Skill")
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(skills, key = { it.id }) { skill ->
+                        Surface(
+                            color = InputBgColor,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        skill.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = ChatTextPrimary
+                                    )
+                                    Text(
+                                        skill.description,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ChatTextMuted,
+                                        lineHeight = 16.sp
+                                    )
+                                    if (skill.triggers.isNotBlank()) {
+                                        Text(
+                                            "Triggers: ${skill.triggers}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF6B7788),
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                }
+                                if (!skill.isBuiltIn) {
+                                    IconButton(onClick = {
+                                        ForgeSkills.deleteCustomSkill(ctx, skill.id)
+                                        skills = ForgeSkills.loadAll(ctx)
+                                    }) {
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            contentDescription = "Delete skill",
+                                            tint = ChatTextMuted,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = skill.enabled,
+                                    onCheckedChange = { checked ->
+                                        ForgeSkills.setEnabled(ctx, skill, checked)
+                                        skills = ForgeSkills.loadAll(ctx)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    if (showAddSkillDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddSkillDialog = false },
+            containerColor = Color(0xFF161E2E),
+            title = { Text("Add Custom Skill", color = ChatTextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newSkillName,
+                        onValueChange = { newSkillName = it },
+                        label = { Text("Skill name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newSkillDesc,
+                        onValueChange = { newSkillDesc = it },
+                        label = { Text("Short clear explanation") },
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newSkillRule,
+                        onValueChange = { newSkillRule = it },
+                        label = { Text("1-line AI rule (kept short)") },
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newSkillTriggers,
+                        onValueChange = { newSkillTriggers = it },
+                        label = { Text("Trigger words (optional, comma-separated)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val added = ForgeSkills.addCustomSkill(
+                            ctx,
+                            name = newSkillName,
+                            description = newSkillDesc,
+                            instruction = newSkillRule,
+                            triggers = newSkillTriggers
+                        )
+                        if (added != null) {
+                            skills = ForgeSkills.loadAll(ctx)
+                            newSkillName = ""
+                            newSkillDesc = ""
+                            newSkillRule = ""
+                            newSkillTriggers = ""
+                            showAddSkillDialog = false
+                        }
+                    }
+                ) {
+                    Text("Save", color = SendCircleActive)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddSkillDialog = false }) {
+                    Text("Cancel", color = ChatTextMuted)
+                }
+            }
         )
     }
 
@@ -574,6 +874,62 @@ fun ChatScreen(
                         onClick = onConfirmAgentTool,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                     ) { Text("Allow", color = SendCircleActive, fontWeight = FontWeight.SemiBold) }
+                }
+            }
+        }
+
+        // Compact quick-access pills for Commands & Skills (zero clutter)
+        val activeSkillCount = skills.count { it.enabled }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                color = InputBgColor,
+                shape = RoundedCornerShape(16.dp),
+                onClick = { showCommandsSheet = true }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.Terminal,
+                        contentDescription = "Commands",
+                        tint = ChatTextAction,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text("Commands", style = MaterialTheme.typography.labelSmall, color = ChatTextAction)
+                }
+            }
+            Surface(
+                color = InputBgColor,
+                shape = RoundedCornerShape(16.dp),
+                onClick = {
+                    skills = ForgeSkills.loadAll(ctx)
+                    showSkillsSheet = true
+                }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.AutoAwesome,
+                        contentDescription = "Skills",
+                        tint = if (activeSkillCount > 0) Color(0xFF69C5A8) else ChatTextAction,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        "Skills ($activeSkillCount)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (activeSkillCount > 0) Color(0xFF69C5A8) else ChatTextAction
+                    )
                 }
             }
         }

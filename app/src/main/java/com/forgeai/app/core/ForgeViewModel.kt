@@ -689,11 +689,14 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 ""
             }
-            var nextPrompt = if (ctxLine.isNotEmpty()) {
-                "$ctxLine $memPrefix$promptText"
-            } else {
-                "$memPrefix$promptText"
-            }
+            val skillTag = runCatching {
+                ForgeSkills.buildActiveSkillTag(getApplication<Application>(), clean)
+            }.getOrDefault("")
+            val prefixBuilder = StringBuilder()
+            if (ctxLine.isNotEmpty()) prefixBuilder.append(ctxLine).append(" ")
+            if (skillTag.isNotEmpty()) prefixBuilder.append(skillTag).append(" ")
+            if (memPrefix.isNotEmpty()) prefixBuilder.append(memPrefix)
+            var nextPrompt = prefixBuilder.toString() + promptText
 
             // Real Agent Loop (max 3 steps) with early-stop once a complete TOOL: line arrives.
             // Saves 2-5s per tool call on Snapdragon 732G and guarantees zero runaway loops.
