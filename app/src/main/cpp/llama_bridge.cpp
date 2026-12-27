@@ -312,8 +312,8 @@ extern "C" int forge_llama_generate(
 
         ++generated;
         handle->last_tokens.push_back(next_tok);
-        batch = llama_batch_get_one(&next_tok, 1);
-        if (llama_decode(handle->ctx, batch) != 0) {
+        llama_batch next_batch = llama_batch_get_one(&next_tok, 1);
+        if (llama_decode(handle->ctx, next_batch) != 0) {
             write_err(err_buf, err_buf_len, "Token decode failed");
             result_code = -1;
             break;
