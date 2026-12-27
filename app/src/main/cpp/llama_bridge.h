@@ -42,6 +42,10 @@ int forge_llama_generate(
     int err_buf_len
 );
 
+// Optional background KV-cache prefill while user pauses typing.
+// Returns: 0 = prefilled/skipped, 1 = unsupported (hybrid model), < 0 = error
+int forge_llama_prefill(void* handle, const char* prompt);
+
 #ifdef __cplusplus
 }
 #endif

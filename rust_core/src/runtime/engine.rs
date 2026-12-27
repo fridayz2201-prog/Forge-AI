@@ -38,6 +38,9 @@ pub trait InferenceEngine: Send + Sync {
     fn load_model(&mut self, model_path: &Path, cfg: &LoadConfig) -> ForgeResult<()>;
     fn unload_model(&mut self);
     fn is_loaded(&self) -> bool;
+    fn prefill_prompt(&mut self, _prompt: &str) -> ForgeResult<bool> {
+        Ok(false)
+    }
     fn generate_streaming(
         &mut self,
         params: &GenerationParams,

@@ -70,6 +70,7 @@ object ForgeNative {
     external fun nativeClearConversations(): String
     external fun nativeGenerateChat(convId: String, userMsg: String, callback: TokenCallback): String
     external fun nativeStopGeneration()
+    external fun nativePrefillChat(convId: String, draftText: String): Boolean
     external fun nativeRunBenchmark(maxTokens: Int): String
     external fun nativeListBenchmarks(): String
     external fun nativeCleanupTempFiles(): String

@@ -256,7 +256,8 @@ fun ForgeNavHost(viewModel: ForgeViewModel) {
                         onClearAll = { viewModel.clearAllConversations() },
                         onExport = { viewModel.exportConversation(it) },
                         onConfirmAgentTool = { viewModel.confirmPendingAgentTool() },
-                        onCancelAgentTool = { viewModel.cancelPendingAgentTool() }
+                        onCancelAgentTool = { viewModel.cancelPendingAgentTool() },
+                        onPrefillDraft = { viewModel.prefillDraft(it) }
                     )
                 }
                 composable(ForgeRoute.Benchmark.route) {

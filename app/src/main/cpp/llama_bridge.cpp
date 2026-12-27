@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -81,6 +82,8 @@ struct ForgeLlamaHandle {
     int n_ctx = 1024;
     int n_threads = 2;
     std::vector<llama_token> last_tokens;
+    bool supports_prefix_reuse = true;
+    std::mutex busy_mutex;
 };
 
 extern "C" int forge_llama_is_available(void) {
@@ -196,6 +199,7 @@ extern "C" int forge_llama_generate(
     }
 
     auto* handle = static_cast<ForgeLlamaHandle*>(raw);
+    std::lock_guard<std::mutex> guard(handle->busy_mutex);
     // Pin THIS worker thread (Dispatchers.IO) to the 2 fast Cortex-A76 cores (#6-7) on Snapdragon 732G
     pin_to_big_cores_if_applicable(handle->n_threads);
     const llama_vocab* vocab = llama_model_get_vocab(handle->model);
@@ -239,9 +243,12 @@ extern "C" int forge_llama_generate(
 
     llama_memory_t mem = llama_get_memory(handle->ctx);
     bool reused = false;
-    if (common > 0 && mem) {
+    if (common > 0 && mem && handle->supports_prefix_reuse) {
         if (llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(common), -1)) {
             reused = true;
+        } else {
+            // Hybrid models (e.g. Qwen3.5 GDN) cannot edit partial KV prefixes; auto-disable shadow prefill.
+            handle->supports_prefix_reuse = false;
         }
     }
     if (!reused) {
@@ -330,12 +337,69 @@ extern "C" int forge_llama_generate(
     return result_code;
 }
 
+
+extern "C" int forge_llama_prefill(void* raw, const char* prompt) {
+    if (!raw || !prompt || std::strlen(prompt) == 0) return 0;
+    auto* handle = static_cast<ForgeLlamaHandle*>(raw);
+    if (!handle->supports_prefix_reuse) return 1;
+    std::unique_lock<std::mutex> lock(handle->busy_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return 0;
+
+    pin_to_big_cores_if_applicable(handle->n_threads);
+    const llama_vocab* vocab = llama_model_get_vocab(handle->model);
+    if (!vocab) return -1;
+
+    const int prompt_len = static_cast<int>(std::strlen(prompt));
+    std::vector<llama_token> tokens(static_cast<size_t>(prompt_len) + 8);
+    int n_prompt = llama_tokenize(vocab, prompt, prompt_len, tokens.data(), static_cast<int>(tokens.size()), true, true);
+    if (n_prompt < 0) {
+        tokens.resize(static_cast<size_t>(-n_prompt));
+        n_prompt = llama_tokenize(vocab, prompt, prompt_len, tokens.data(), static_cast<int>(tokens.size()), true, true);
+    }
+    if (n_prompt <= 0 || n_prompt >= handle->n_ctx) return 0;
+    tokens.resize(static_cast<size_t>(n_prompt));
+
+    size_t common = 0;
+    const size_t max_common = std::min(handle->last_tokens.size(), tokens.size());
+    while (common < max_common && handle->last_tokens[common] == tokens[common]) {
+        ++common;
+    }
+    if (common == tokens.size()) return 0; // Already prefilled
+
+    llama_memory_t mem = llama_get_memory(handle->ctx);
+    if (common > 0 && mem) {
+        if (!llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(common), -1)) {
+            handle->supports_prefix_reuse = false;
+            return 1;
+        }
+    } else if (common == 0 && mem) {
+        llama_memory_clear(mem, true);
+    }
+
+    const int n_eval = n_prompt - static_cast<int>(common);
+    const int batch_cap = 512;
+    for (int offset = 0; offset < n_eval; offset += batch_cap) {
+        const int chunk = std::min(batch_cap, n_eval - offset);
+        llama_batch batch = llama_batch_get_one(tokens.data() + common + offset, chunk);
+        if (llama_decode(handle->ctx, batch) != 0) {
+            handle->last_tokens.clear();
+            return -1;
+        }
+    }
+    handle->last_tokens = tokens;
+    return 0;
+}
+
 #pragma GCC diagnostic pop
 
 #else
 
 extern "C" int forge_llama_is_available(void) {
     return 0;
+}
+
+extern "C" int forge_llama_prefill(void* handle, const char* prompt) {
+    (void)handle; (void)prompt; return 1;
 }
 
 extern "C" void forge_llama_backend_init(void) {}

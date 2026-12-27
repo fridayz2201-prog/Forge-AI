@@ -53,6 +53,7 @@ mod dyn_bridge {
             err_buf: *mut c_char,
             err_buf_len: c_int,
         ) -> c_int,
+        pub prefill: Option<unsafe extern "C" fn(handle: *mut c_void, prompt: *const c_char) -> c_int>,
     }
 
     unsafe impl Send for BridgeFns {}
@@ -84,6 +85,7 @@ mod dyn_bridge {
                     load_model: sym(lib, "forge_llama_load_model")?,
                     free_model: sym(lib, "forge_llama_free_model")?,
                     generate: sym(lib, "forge_llama_generate")?,
+                    prefill: sym(lib, "forge_llama_prefill"),
                 })
             })
             .as_ref()
@@ -235,6 +237,26 @@ impl InferenceEngine for LlamaCppEngine {
 
     fn is_loaded(&self) -> bool {
         self.loaded
+    }
+
+    fn prefill_prompt(&mut self, prompt: &str) -> ForgeResult<bool> {
+        if !self.loaded || prompt.is_empty() {
+            return Ok(false);
+        }
+        #[cfg(target_os = "android")]
+        {
+            let Some(fns) = dyn_bridge::get() else { return Ok(false); };
+            let Some(prefill_fn) = fns.prefill else { return Ok(false); };
+            if self.handle.is_null() { return Ok(false); }
+            let Ok(c_prompt) = CString::new(prompt.as_bytes()) else { return Ok(false); };
+            let rc = unsafe { prefill_fn(self.handle, c_prompt.as_ptr()) };
+            Ok(rc == 0)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = prompt;
+            Ok(false)
+        }
     }
 
     fn generate_streaming(

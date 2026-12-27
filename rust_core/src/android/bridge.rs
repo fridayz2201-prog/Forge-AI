@@ -459,6 +459,28 @@ mod jni_impl {
     }
 
     #[no_mangle]
+    pub extern "system" fn Java_com_forgeai_app_core_ForgeNative_nativePrefillChat(
+        mut env: JNIEnv,
+        _cls: JClass,
+        conv_id: JString,
+        draft_text: JString,
+    ) -> jni::sys::jboolean {
+        let cid = match env.get_string(&conv_id) {
+            Ok(s) => s.to_string_lossy().to_string(),
+            Err(_) => return 0,
+        };
+        let draft = match env.get_string(&draft_text) {
+            Ok(s) => s.to_string_lossy().to_string(),
+            Err(_) => return 0,
+        };
+        let ok = CORE
+            .get()
+            .and_then(|c| c.prefill_chat_draft(&cid, &draft).ok())
+            .unwrap_or(false);
+        if ok { 1 } else { 0 }
+    }
+
+    #[no_mangle]
     pub extern "system" fn Java_com_forgeai_app_core_ForgeNative_nativeRunBenchmark(
         mut env: JNIEnv,
         _cls: JClass,

@@ -313,6 +313,32 @@ impl ForgeCore {
         self.inference_cancel.store(true, Ordering::Relaxed);
     }
 
+    pub fn prefill_chat_draft(&self, conversation_id: &str, draft_text: &str) -> ForgeResult<bool> {
+        if draft_text.trim().len() < 4 {
+            return Ok(false);
+        }
+        let mut engine = match self.engine.try_lock() {
+            Some(g) => g,
+            None => return Ok(false),
+        };
+        if !engine.is_loaded() {
+            return Ok(false);
+        }
+        let settings = self.db.load_settings()?;
+        let history = self.db.list_messages(conversation_id)?;
+        let conv = self
+            .db
+            .list_conversations()?
+            .into_iter()
+            .find(|c| c.id == conversation_id);
+        let sys_prompt = conv
+            .as_ref()
+            .map(|c| c.system_prompt.clone())
+            .unwrap_or(settings.default_system_prompt);
+        let prompt = format_chat_prompt(&sys_prompt, &history, draft_text);
+        engine.prefill_prompt(&prompt)
+    }
+
     pub fn generate_chat_reply(
         &self,
         conversation_id: &str,

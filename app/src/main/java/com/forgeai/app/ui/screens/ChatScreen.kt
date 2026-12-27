@@ -202,7 +202,8 @@ fun ChatScreen(
     onClearAll: () -> Unit,
     onExport: ((String) -> Unit) -> Unit,
     onConfirmAgentTool: () -> Unit = {},
-    onCancelAgentTool: () -> Unit = {}
+    onCancelAgentTool: () -> Unit = {},
+    onPrefillDraft: (String) -> Unit = {}
 ) {
     val ctx = LocalContext.current
     var input by remember { mutableStateOf("") }
@@ -217,6 +218,14 @@ fun ChatScreen(
     var newSkillRule by remember { mutableStateOf("") }
     var newSkillTriggers by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+
+    // Gentle Shadow Prefill: wait 1.8s after user pauses typing (cancels immediately on next keystroke)
+    LaunchedEffect(input, state.isGenerating, state.dashboard.loadedModelId) {
+        if (!state.isGenerating && state.dashboard.loadedModelId != null && input.contains(' ')) {
+            kotlinx.coroutines.delay(1800L)
+            onPrefillDraft(input)
+        }
+    }
 
     LaunchedEffect(state.messages.size, state.streamingBuffer.length / 64, state.isGenerating) {
         val total = state.messages.size + if (state.isGenerating) 1 else 0

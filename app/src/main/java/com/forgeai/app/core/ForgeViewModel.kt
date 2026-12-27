@@ -853,6 +853,19 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun prefillDraft(rawDraft: String) {
+        if (!ForgeNative.isLoaded) return
+        val st = _uiState.value
+        if (st.isGenerating || st.dashboard.loadedModelId == null) return
+        val convId = st.activeConversationId ?: return
+        // Guard: only prefill up to the last completed word (prevents re-eval while backspacing a typo)
+        val safePrefix = rawDraft.substringBeforeLast(' ', "").trim()
+        if (safePrefix.length < 4) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { ForgeNative.nativePrefillChat(convId, safePrefix) }
+        }
+    }
+
     fun stopGeneration() {
         if (ForgeNative.isLoaded) ForgeNative.nativeStopGeneration()
     }
