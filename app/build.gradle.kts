@@ -13,8 +13,8 @@ android {
         applicationId = "com.forgeai.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 64
-        versionName = "0.30.0"
+        versionCode = 65
+        versionName = "0.31.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -26,7 +26,8 @@ android {
                     "-DANDROID_STL=c++_shared",
                     "-DCMAKE_BUILD_TYPE=Release",
                     "-DGGML_OPENMP=OFF",
-                    "-DGGML_LLAMAFILE=OFF"
+                    "-DGGML_LLAMAFILE=OFF",
+                    "-DGGML_CPU_KLEIDIAI=ON"
                 )
                 cFlags += listOf("-O3", "-DNDEBUG")
                 cppFlags += listOf("-std=c++17", "-O3", "-DNDEBUG")

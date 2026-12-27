@@ -934,7 +934,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                 settings = AppSettings(
                     darkMode = o.optBoolean("dark_mode", true),
                     lowMemoryMode = o.optBoolean("low_memory_mode", false),
-                    cpuThreads = o.optInt("cpu_threads", 6),
+                    cpuThreads = o.optInt("cpu_threads", 2),
                     contextLength = o.optInt("context_length", 2048),
                     defaultModelId = o.optString("default_model_id").takeIf { s -> s.isNotEmpty() && s != "null" },
                     downloadDir = o.optString("download_dir", "models"),

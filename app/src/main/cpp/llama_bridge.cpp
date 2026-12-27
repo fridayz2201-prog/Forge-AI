@@ -128,8 +128,9 @@ extern "C" void* forge_llama_load_model(
     cparams.n_ctx = static_cast<uint32_t>(n_ctx > 0 ? n_ctx : 1024);
     cparams.n_batch = 512;
     cparams.n_ubatch = 256;
-    cparams.n_threads = n_threads > 0 ? n_threads : 4;
-    cparams.n_threads_batch = cparams.n_threads;
+    cparams.n_threads = n_threads > 0 ? n_threads : 2;
+    // Separate compute-bound prefill threads from bandwidth-bound A76 decode threads
+    cparams.n_threads_batch = std::max(cparams.n_threads, 4);
     // Use AUTO Flash Attention & default KV types (Qwen3.5 hybrid GDN aborts on forced FA + Q8_0 KV)
     cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
 
@@ -251,11 +252,15 @@ extern "C" int forge_llama_generate(
     }
 
     const int n_eval = n_prompt - static_cast<int>(common);
-    llama_batch batch = llama_batch_get_one(tokens.data() + common, n_eval);
-    if (llama_decode(handle->ctx, batch) != 0) {
-        handle->last_tokens.clear();
-        write_err(err_buf, err_buf_len, "Prompt decode failed");
-        return -1;
+    const int batch_cap = 512;
+    for (int offset = 0; offset < n_eval; offset += batch_cap) {
+        const int chunk = std::min(batch_cap, n_eval - offset);
+        llama_batch batch = llama_batch_get_one(tokens.data() + common + offset, chunk);
+        if (llama_decode(handle->ctx, batch) != 0) {
+            handle->last_tokens.clear();
+            write_err(err_buf, err_buf_len, "Prompt decode failed");
+            return -1;
+        }
     }
     handle->last_tokens = tokens;
 
