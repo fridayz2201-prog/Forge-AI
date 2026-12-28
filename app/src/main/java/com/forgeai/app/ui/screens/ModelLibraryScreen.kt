@@ -1,7 +1,9 @@
 package com.forgeai.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -11,13 +13,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.forgeai.app.core.ForgeModelScanner
+import com.forgeai.app.core.ForgeSwarm
 import com.forgeai.app.core.ForgeUiState
 import com.forgeai.app.core.ModelItem
 import com.forgeai.app.core.ScannedModel
+import com.forgeai.app.core.SwarmRole
 import com.forgeai.app.core.formatBytes
 import com.forgeai.app.ui.components.StatusBadge
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +50,7 @@ fun ModelLibraryScreen(
     var scannedModels by remember { mutableStateOf<List<ScannedModel>>(emptyList()) }
     var importedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var hasAllFiles by remember { mutableStateOf(ForgeModelScanner.hasAllFilesAccess()) }
+    var swarmAssignments by remember { mutableStateOf(ForgeSwarm.getAllAssignments(ctx)) }
 
     fun runScanNow() {
         isScanning = true
@@ -111,6 +118,26 @@ fun ModelLibraryScreen(
             Text("Scan Device for AI Models")
         }
 
+        if (swarmAssignments.isNotEmpty()) {
+            val summary = remember(swarmAssignments, state.models) {
+                val names = state.models.associateBy({ it.id }, { it.name })
+                SwarmRole.entries.mapNotNull { r ->
+                    val mid = swarmAssignments[r] ?: return@mapNotNull null
+                    val mName = names[mid]?.take(14) ?: return@mapNotNull null
+                    "${r.shortLabel}: $mName"
+                }.joinToString(" • ")
+            }
+            if (summary.isNotEmpty()) {
+                Text(
+                    "Swarm Team — $summary",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
         if (state.isImporting && state.importStatusText.isNotEmpty()) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             Text(state.importStatusText, style = MaterialTheme.typography.bodySmall)
@@ -146,6 +173,43 @@ fun ModelLibraryScreen(
                                 StatusBadge(m.runtimeStatus)
                                 m.architecture?.let {
                                     Text(it, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Role:",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                SwarmRole.entries.forEach { role ->
+                                    val isAssigned = swarmAssignments[role] == m.id
+                                    val accent = Color(role.accentColorHex)
+                                    val bg = if (isAssigned) Color(role.bgColorHex) else Color.Transparent
+                                    Surface(
+                                        color = bg,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isAssigned) accent.copy(alpha = 0.7f)
+                                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                        ),
+                                        onClick = {
+                                            ForgeSwarm.setRoleAssigned(ctx, m.id, role, !isAssigned)
+                                            swarmAssignments = ForgeSwarm.getAllAssignments(ctx)
+                                        }
+                                    ) {
+                                        Text(
+                                            role.shortLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (isAssigned) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (isAssigned) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

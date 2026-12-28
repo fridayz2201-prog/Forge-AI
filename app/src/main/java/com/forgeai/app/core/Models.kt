@@ -166,6 +166,7 @@ data class ForgeUiState(
     val messages: List<ChatMessage> = emptyList(),
     val isGenerating: Boolean = false,
     val streamingBuffer: String = "",
+    val activeSwarmRoleId: String? = null,
     val liveTokensPerSec: Double = 0.0,
     val liveGenTokens: Int = 0,
     val localMemories: List<String> = emptyList(),

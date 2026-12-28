@@ -22,6 +22,7 @@ import java.io.FileOutputStream
 
 class ForgeViewModel(app: Application) : AndroidViewModel(app) {
     private val _uiState = MutableStateFlow(ForgeUiState())
+    @Volatile private var swarmCancelled = false
     val uiState: StateFlow<ForgeUiState> = _uiState.asStateFlow()
 
     private val memPrefs by lazy {
@@ -663,15 +664,24 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
 
             val genStartMs = System.currentTimeMillis()
             var tokCount = 0
+            swarmCancelled = false
 
             _uiState.update {
                 it.copy(
                     isGenerating = true,
                     streamingBuffer = "",
+                    activeSwarmRoleId = null,
                     liveGenTokens = 0,
                     liveTokensPerSec = 0.0,
                     messages = it.messages + ChatMessage(id = "tmp-u-${System.currentTimeMillis()}", role = "user", content = clean)
                 )
+            }
+
+            // Swarm Mode: sequential 4-role relay (Architect -> Builder -> Critic -> Finalizer)
+            // Zero-reload smart pairing when roles share the same GGUF model, early exit on PASS.
+            if (ForgeSwarm.isEnabled(getApplication())) {
+                runSwarmRelay(convId, clean)
+                return@launch
             }
 
             // Zero-polling 20-signal ambient context line (~1-5 ms on demand) + memory recall
@@ -796,7 +806,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 nextPrompt = "TOOL_RESULT (${execRes.toolName}): ${execRes.summary}"
             }
-            _uiState.update { it.copy(isGenerating = false, streamingBuffer = "") }
+            _uiState.update { it.copy(isGenerating = false, streamingBuffer = "", activeSwarmRoleId = null) }
             refreshConversationsSync()
             refreshMessagesSync(convId)
             refreshDashboardSync()
@@ -813,7 +823,7 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
                 File(getApplication<Application>().filesDir, "last_crash.txt")
                     .writeText(sw.toString().take(4000))
             }
-            _uiState.update { it.copy(isGenerating = false, streamingBuffer = "") }
+            _uiState.update { it.copy(isGenerating = false, streamingBuffer = "", activeSwarmRoleId = null) }
             setBanner("Chat error: ${t.javaClass.simpleName}: ${t.message ?: "unknown"}", true)
           }
         }
@@ -868,7 +878,160 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private suspend fun runSwarmRelay(convId: String, userGoal: String) {
+        val app = getApplication<Application>()
+        val assignments = ForgeSwarm.getAllAssignments(app)
+        val installedIds = _uiState.value.models.mapTo(HashSet()) { it.id }
+        var currentModelId = _uiState.value.dashboard.loadedModelId
+
+        var architectPlan = ""
+        var builderDraft = ""
+        var criticNotes = ""
+        val roles = SwarmRole.entries
+
+        for (role in roles) {
+            if (swarmCancelled) break
+
+            // Zero-reload smart pairing: only reload GGUF when assigned model exists and differs
+            val targetId = assignments[role]
+            if (targetId != null && targetId != currentModelId && targetId in installedIds) {
+                _uiState.update {
+                    it.copy(activeSwarmRoleId = role.id, streamingBuffer = "")
+                }
+                val loadRaw = ForgeNative.nativeLoadModel(targetId, true)
+                val loadedOk = runCatching { JSONObject(loadRaw).optBoolean("ok") }.getOrDefault(false)
+                if (loadedOk) {
+                    currentModelId = targetId
+                    refreshModelsSync()
+                    refreshDashboardSync()
+                }
+            }
+
+            if (swarmCancelled) break
+
+            val rolePrompt = when (role) {
+                SwarmRole.ARCHITECT -> buildString {
+                    append(role.systemRule).append("
+")
+                    append("Goal: ").append(userGoal)
+                }
+                SwarmRole.BUILDER -> buildString {
+                    append(role.systemRule).append("
+")
+                    append("Goal: ").append(userGoal).append("
+")
+                    if (architectPlan.isNotEmpty()) {
+                        append("Plan:
+").append(architectPlan.take(360))
+                    }
+                }
+                SwarmRole.CRITIC -> buildString {
+                    append(role.systemRule).append("
+")
+                    append("Goal: ").append(userGoal).append("
+")
+                    append("Draft:
+").append(builderDraft.take(650))
+                }
+                SwarmRole.FINALIZER -> buildString {
+                    append(role.systemRule).append("
+")
+                    append("Goal: ").append(userGoal).append("
+")
+                    append("Draft:
+").append(builderDraft.take(520)).append("
+")
+                    append("Critic:
+").append(criticNotes.take(300))
+                }
+            }
+
+            val turnStartMs = System.currentTimeMillis()
+            var turnTokens = 0
+            val streamSb = StringBuilder(512)
+            var lastUiPushMs = 0L
+
+            _uiState.update {
+                it.copy(
+                    isGenerating = true,
+                    activeSwarmRoleId = role.id,
+                    streamingBuffer = "",
+                    liveGenTokens = 0,
+                    liveTokensPerSec = 0.0
+                )
+            }
+
+            val raw = ForgeNative.nativeGenerateChat(
+                convId,
+                rolePrompt,
+                object : TokenCallback {
+                    override fun onToken(token: String) {
+                        turnTokens += 1
+                        streamSb.append(token)
+                        val now = System.currentTimeMillis()
+                        if (turnTokens == 1 || now - lastUiPushMs >= 100L) {
+                            lastUiPushMs = now
+                            val snapshot = streamSb.toString()
+                            val elapsedSec = ((now - turnStartMs) / 1000.0).coerceAtLeast(0.05)
+                            _uiState.update {
+                                it.copy(
+                                    streamingBuffer = snapshot,
+                                    liveGenTokens = turnTokens,
+                                    liveTokensPerSec = turnTokens / elapsedSec
+                                )
+                            }
+                        }
+                    }
+                }
+            )
+
+            val turnDurationMs = (System.currentTimeMillis() - turnStartMs).coerceAtLeast(1L)
+            val cleanOut = ForgeSwarm.stripThinkTags(streamSb.toString()).ifEmpty {
+                val err = runCatching { JSONObject(raw).optString("error") }.getOrDefault("")
+                if (err.isNotEmpty()) "Error: $err" else "(empty)"
+            }
+
+            val tagged = ForgeSwarm.tagMessage(role, cleanOut)
+            _uiState.update {
+                it.copy(
+                    streamingBuffer = "",
+                    messages = it.messages + ChatMessage(
+                        id = "swarm-${role.id}-$turnStartMs",
+                        role = "assistant",
+                        content = tagged,
+                        tokensGenerated = turnTokens,
+                        durationMs = turnDurationMs
+                    )
+                )
+            }
+
+            when (role) {
+                SwarmRole.ARCHITECT -> architectPlan = cleanOut
+                SwarmRole.BUILDER -> builderDraft = cleanOut
+                SwarmRole.CRITIC -> {
+                    criticNotes = cleanOut
+                    // Early exit: if Critic says PASS, skip Finalizer to save time & battery
+                    if (ForgeSwarm.isPassVerdict(cleanOut)) {
+                        break
+                    }
+                }
+                SwarmRole.FINALIZER -> {}
+            }
+        }
+
+        _uiState.update {
+            it.copy(
+                isGenerating = false,
+                streamingBuffer = "",
+                activeSwarmRoleId = null
+            )
+        }
+        refreshConversationsSync()
+        refreshDashboardSync()
+    }
+
     fun stopGeneration() {
+        swarmCancelled = true
         if (ForgeNative.isLoaded) ForgeNative.nativeStopGeneration()
     }
 

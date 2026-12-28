@@ -3,7 +3,9 @@ package com.forgeai.app.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,6 +21,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.*
@@ -39,7 +42,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.forgeai.app.core.ForgeSkill
 import com.forgeai.app.core.ForgeSkills
+import com.forgeai.app.core.ForgeSwarm
 import com.forgeai.app.core.ForgeUiState
+import com.forgeai.app.core.SwarmRole
 import com.forgeai.app.ui.components.ConfirmActionDialog
 
 // Calm, low-saturation dark-mode palette (easy on eyes, close to soft off-white)
@@ -213,6 +218,7 @@ fun ChatScreen(
     var showSkillsSheet by remember { mutableStateOf(false) }
     var showAddSkillDialog by remember { mutableStateOf(false) }
     var skills by remember { mutableStateOf(ForgeSkills.loadAll(ctx)) }
+    var swarmEnabled by remember { mutableStateOf(ForgeSwarm.isEnabled(ctx)) }
     var newSkillName by remember { mutableStateOf("") }
     var newSkillDesc by remember { mutableStateOf("") }
     var newSkillRule by remember { mutableStateOf("") }
@@ -737,18 +743,52 @@ fun ChatScreen(
                         }
                     }
                 } else {
-                    // AI message: NO bubble — sits directly on the chat room background with clean paragraphing
-                    val parsed = parseThinkBlock(msg.content)
+                    // AI message: normal chat sits cleanly on background; Swarm messages get
+                    // a role pill ABOVE the message + subtle light-opacity role-colored tint.
+                    val (swarmRole, roleBody) = remember(msg.content) { ForgeSwarm.parseRoleTag(msg.content) }
+                    val parsed = parseThinkBlock(roleBody)
                     var showThought by remember(msg.id) { mutableStateOf(false) }
-                    val displayText = parsed.answer.ifEmpty { msg.content }
+                    val displayText = parsed.answer.ifEmpty { roleBody }
                     val paragraphs = remember(displayText) { splitIntoParagraphs(displayText) }
+                    val roleAccent = swarmRole?.let { Color(it.accentColorHex) }
+                    val roleBg = swarmRole?.let { Color(it.bgColorHex) }
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                            .then(
+                                if (roleBg != null && roleAccent != null) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(roleBg)
+                                        .border(1.dp, roleAccent.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                } else {
+                                    Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                }
+                            ),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        if (swarmRole != null && roleAccent != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(roleAccent)
+                                )
+                                Text(
+                                    swarmRole.label.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = roleAccent,
+                                    letterSpacing = 0.6.sp
+                                )
+                            }
+                        }
                         if (parsed.thinking != null) {
                             Text(
                                 if (showThought) "Hide thought" else "Thought • tap to expand",
@@ -824,19 +864,53 @@ fun ChatScreen(
 
             if (state.isGenerating) {
                 item {
+                    val liveRole = SwarmRole.fromId(state.activeSwarmRoleId)
+                    val liveAccent = liveRole?.let { Color(it.accentColorHex) }
+                    val liveBg = liveRole?.let { Color(it.bgColorHex) }
                     val live = parseThinkBlock(state.streamingBuffer)
                     val liveParas = remember(live.answer) { splitIntoParagraphs(live.answer) }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                            .then(
+                                if (liveBg != null && liveAccent != null) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(liveBg)
+                                        .border(1.dp, liveAccent.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                } else {
+                                    Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                }
+                            ),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            if (live.isStillThinking) "Thinking..." else "Generating...",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ChatTextMuted
-                        )
+                        if (liveRole != null && liveAccent != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(liveAccent)
+                                )
+                                Text(
+                                    "${liveRole.label.uppercase()} • ${if (live.isStillThinking) "Thinking..." else "Working..."}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = liveAccent,
+                                    letterSpacing = 0.6.sp
+                                )
+                            }
+                        } else {
+                            Text(
+                                if (live.isStillThinking) "Thinking..." else "Generating...",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ChatTextMuted
+                            )
+                        }
                         if (liveParas.isEmpty()) {
                             Text("...", color = ChatTextSecondary, fontSize = 15.sp)
                         } else {
@@ -938,6 +1012,34 @@ fun ChatScreen(
                         "Skills ($activeSkillCount)",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (activeSkillCount > 0) Color(0xFF69C5A8) else ChatTextAction
+                    )
+                }
+            }
+            Surface(
+                color = if (swarmEnabled) Color(0x2869C5A8) else InputBgColor,
+                shape = RoundedCornerShape(16.dp),
+                border = if (swarmEnabled) BorderStroke(1.dp, Color(0x6669C5A8)) else null,
+                onClick = {
+                    val next = !swarmEnabled
+                    swarmEnabled = next
+                    ForgeSwarm.setEnabled(ctx, next)
+                }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.Groups,
+                        contentDescription = "Swarm Team",
+                        tint = if (swarmEnabled) Color(0xFF69C5A8) else ChatTextAction,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        if (swarmEnabled) "Swarm ON" else "Swarm",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (swarmEnabled) Color(0xFF69C5A8) else ChatTextAction
                     )
                 }
             }
