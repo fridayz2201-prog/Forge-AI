@@ -911,38 +911,26 @@ class ForgeViewModel(app: Application) : AndroidViewModel(app) {
 
             val rolePrompt = when (role) {
                 SwarmRole.ARCHITECT -> buildString {
-                    append(role.systemRule).append("
-")
+                    append(role.systemRule).append('\n')
                     append("Goal: ").append(userGoal)
                 }
                 SwarmRole.BUILDER -> buildString {
-                    append(role.systemRule).append("
-")
-                    append("Goal: ").append(userGoal).append("
-")
+                    append(role.systemRule).append('\n')
+                    append("Goal: ").append(userGoal).append('\n')
                     if (architectPlan.isNotEmpty()) {
-                        append("Plan:
-").append(architectPlan.take(360))
+                        append("Plan:\n").append(architectPlan.take(360))
                     }
                 }
                 SwarmRole.CRITIC -> buildString {
-                    append(role.systemRule).append("
-")
-                    append("Goal: ").append(userGoal).append("
-")
-                    append("Draft:
-").append(builderDraft.take(650))
+                    append(role.systemRule).append('\n')
+                    append("Goal: ").append(userGoal).append('\n')
+                    append("Draft:\n").append(builderDraft.take(650))
                 }
                 SwarmRole.FINALIZER -> buildString {
-                    append(role.systemRule).append("
-")
-                    append("Goal: ").append(userGoal).append("
-")
-                    append("Draft:
-").append(builderDraft.take(520)).append("
-")
-                    append("Critic:
-").append(criticNotes.take(300))
+                    append(role.systemRule).append('\n')
+                    append("Goal: ").append(userGoal).append('\n')
+                    append("Draft:\n").append(builderDraft.take(520)).append('\n')
+                    append("Critic:\n").append(criticNotes.take(300))
                 }
             }
 
